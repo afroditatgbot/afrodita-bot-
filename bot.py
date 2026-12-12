@@ -12,8 +12,8 @@ from aiohttp import web
 
 # ==========================================
 # ВСТАВЬ СВОЙ ТОКЕН И СТРОКУ ПОДКЛЮЧЕНИЯ!
-TOKEN = "9052563800:AAHCEU7SH2BOXreMarnWyky98UG6Cyj12Xc"
-DATABASE_URL ="postgresql://postgres.clczhediyvruiykotyrw:[*qdZ&i5&KS.5HAa]@aws-0-ap-southeast-1.pooler.supabase.com:6543/postgres"
+ TOKEN = "9052563800:AAHCEU7SH2BOXreMarnWyky98UG6Cyj12Xc"
+ DATABASE_URL = "postgresql://neondb_owner:npg_jwDPFV4dWGR3@ep-lingering-smoke-bek0qffa-pooler.c-9.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require"
 # ==========================================
 
 logging.basicConfig(level=logging.INFO)
