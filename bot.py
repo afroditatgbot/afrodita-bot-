@@ -45,7 +45,6 @@ def init_db():
     
     conn = get_conn()
     cur = conn.cursor()
-    # Таблица пользователей
     cur.execute('''
         CREATE TABLE IF NOT EXISTS users (
             user_id BIGINT PRIMARY KEY,
@@ -58,7 +57,6 @@ def init_db():
             b6q1 TEXT, b6q2 TEXT, b6q3 TEXT, b6q4 TEXT, b6q5 TEXT, b6q6 TEXT
         )
     ''')
-    # Таблица для пар (взаимных лайков)
     cur.execute('''
         CREATE TABLE IF NOT EXISTS matches (
             id SERIAL PRIMARY KEY,
@@ -193,7 +191,7 @@ async def cmd_info(message: types.Message):
     cur.execute("SELECT COUNT(*) FROM users WHERE b1q1 IS NOT NULL")
     tested_users = cur.fetchone()[0]
     
-    cur.execute("SELECT COUNT(*) FROM matches")
+    cur.execute("SELECT COUNT(*) FROM matches WHERE status = 'both_yes'")
     total_matches = cur.fetchone()[0]
     
     release_conn(conn)
@@ -383,7 +381,7 @@ async def process_answer(callback: types.CallbackQuery, state: FSMContext):
         await callback.message.answer(msg, reply_markup=get_main_menu(callback.from_user.id))
         await state.clear()
 
-# --- ПОИСК ПАРЫ (С Взаимным согласием) ---
+# --- ПОИСК ПАРЫ ---
 @dp.callback_query(F.data == "menu_find")
 async def menu_find(callback: types.CallbackQuery, state: FSMContext):
     if not is_profile_created(callback.from_user.id):
@@ -405,25 +403,26 @@ async def menu_find(callback: types.CallbackQuery, state: FSMContext):
             reply_markup=get_main_menu(callback.from_user.id)
         )
     else:
-        # Сохраняем пару в базу (пока как "pending")
         conn = get_conn()
         cur = conn.cursor()
-        # Проверяем, нет ли уже такого запроса
+        
+        # Проверяем, есть ли уже такой матч
         cur.execute("SELECT status FROM matches WHERE (user1_id = %s AND user2_id = %s) OR (user1_id = %s AND user2_id = %s)", 
                     (callback.from_user.id, match['user_id'], match['user_id'], callback.from_user.id))
         existing = cur.fetchone()
         
         if existing:
             status = existing[0]
-            if status == 'accepted':
-                await callback.message.answer("Вы уже нашли друг друга! Можете писать.")
+            if status == 'both_yes':
+                await callback.message.answer("Вы уже нашли друг друга! Проверьте чат.")
                 release_conn(conn)
                 return
-            elif status == 'pending':
+            elif status in ['user1_yes', 'user2_yes']:
                 await callback.message.answer("Запрос уже отправлен. Ждем ответа от второго человека.")
                 release_conn(conn)
                 return
 
+        # Создаем запрос
         cur.execute("INSERT INTO matches (user1_id, user2_id, status) VALUES (%s, %s, 'pending')", 
                     (callback.from_user.id, match['user_id']))
         conn.commit()
@@ -453,17 +452,32 @@ async def accept_match(callback: types.CallbackQuery, state: FSMContext):
     conn = get_conn()
     cur = conn.cursor()
     
-    # Обновляем статус нашего согласия
-    cur.execute("UPDATE matches SET status = 'user1_yes' WHERE (user1_id = %s AND user2_id = %s) OR (user1_id = %s AND user2_id = %s)", 
+    # Получаем текущий статус
+    cur.execute("SELECT user1_id, user2_id, status FROM matches WHERE (user1_id = %s AND user2_id = %s) OR (user1_id = %s AND user2_id = %s)", 
                 (user_id, target_id, target_id, user_id))
+    match_row = cur.fetchone()
     
-    # Проверяем, дал ли согласие второй
-    cur.execute("SELECT status FROM matches WHERE (user1_id = %s AND user2_id = %s) OR (user1_id = %s AND user2_id = %s)", 
-                (user_id, target_id, target_id, user_id))
-    status = cur.fetchone()[0]
+    if not match_row:
+        await callback.answer("Ошибка: запрос не найден.", show_alert=True)
+        release_conn(conn)
+        return
+
+    u1, u2, status = match_row
     
-    if status == 'user1_yes' or status == 'user2_yes':
-        # Второй еще не ответил, отправляем ему запрос
+    if status == 'both_yes':
+        await callback.message.answer("Вы уже согласились! Проверьте чат.")
+        release_conn(conn)
+        return
+
+    # Если я первый, кто согласился
+    if (u1 == user_id and status == 'pending') or (u2 == user_id and status == 'pending'):
+        new_status = 'user1_yes' if u1 == user_id else 'user2_yes'
+        cur.execute("UPDATE matches SET status = %s WHERE (user1_id = %s AND user2_id = %s) OR (user1_id = %s AND user2_id = %s)", 
+                    (new_status, user_id, target_id, target_id, user_id))
+        conn.commit()
+        release_conn(conn)
+        
+        # Отправляем запрос второму
         builder = InlineKeyboardBuilder()
         builder.button(text="❤️ Да, интересно", callback_data=f"accept_match_{user_id}")
         builder.button(text="❌ Нет, в меню", callback_data="back_to_menu")
@@ -475,8 +489,14 @@ async def accept_match(callback: types.CallbackQuery, state: FSMContext):
         
         await callback.message.edit_text("Отлично! Я отправила ему запрос. Ждем ответа.", reply_markup=get_main_menu(user_id))
         
-    elif status == 'both_yes':
-        # Оба согласились, показываем контакты!
+    # Если я второй, кто согласился (второй нажал на кнопку)
+    elif (u1 == user_id and status == 'user2_yes') or (u2 == user_id and status == 'user1_yes'):
+        cur.execute("UPDATE matches SET status = 'both_yes' WHERE (user1_id = %s AND user2_id = %s) OR (user1_id = %s AND user2_id = %s)", 
+                    (user_id, target_id, target_id, user_id))
+        conn.commit()
+        release_conn(conn)
+        
+        # Показываем контакты обоим
         cur.execute("SELECT name, age, city, photo_id FROM users WHERE user_id = %s", (target_id,))
         user = cur.fetchone()
         
@@ -495,9 +515,32 @@ async def accept_match(callback: types.CallbackQuery, state: FSMContext):
             await callback.message.answer_photo(photo=user[3], caption=text, reply_markup=builder.as_markup())
         else:
             await callback.message.answer(text, reply_markup=builder.as_markup())
+            
+        # Второму тоже отправляем контакты первого
+        cur.execute("SELECT name, age, city, photo_id FROM users WHERE user_id = %s", (user_id,))
+        user1 = cur.fetchone()
         
-    conn.commit()
-    release_conn(conn)
+        text1 = (f"УРА! Вы оба согласились! 🎉\n\n"
+                f"Знакомься:\n"
+                f"Имя: {user1[0]}\n"
+                f"Возраст: {user1[1]}\n"
+                f"Город: {user1[2]}\n\n"
+                f"Чтобы связаться, нажми на кнопку ниже.")
+        
+        builder1 = InlineKeyboardBuilder()
+        builder1.button(text="❤️ Написать", url=f"tg://user?id={user_id}")
+        builder1.adjust(1)
+        
+        if user1[3]:
+            await bot.send_photo(chat_id=target_id, photo=user1[3], caption=text1, reply_markup=builder1.as_markup())
+        else:
+            await bot.send_message(chat_id=target_id, text=text1, reply_markup=builder1.as_markup())
+            
+    else:
+        # Если статус уже был both_yes, но кто-то нажал снова
+        await callback.message.answer("Вы уже согласились! Проверьте чат.")
+        release_conn(conn)
+
     await callback.answer()
 
 # --- МОЙ ПРОФИЛЬ ---
