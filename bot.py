@@ -338,9 +338,13 @@ class Form(StatesGroup):
     gender = State()
     orientation = State()
     photo = State()
-    for b in range(1, 7):
-        for q in range(1, len(QUESTIONS[f"block{b}"]) + 1):
-            locals()[f"b{b}q{q}"] = State()
+    # Явное объявление состояний для вопросов (убран мертвый locals())
+    b1q1 = State(); b1q2 = State(); b1q3 = State(); b1q4 = State(); b1q5 = State(); b1q6 = State(); b1q7 = State(); b1q8 = State(); b1q9 = State(); b1q10 = State()
+    b2q1 = State(); b2q2 = State(); b2q3 = State(); b2q4 = State(); b2q5 = State(); b2q6 = State(); b2q7 = State(); b2q8 = State(); b2q9 = State(); b2q10 = State()
+    b3q1 = State(); b3q2 = State(); b3q3 = State(); b3q4 = State(); b3q5 = State(); b3q6 = State(); b3q7 = State(); b3q8 = State()
+    b4q1 = State(); b4q2 = State(); b4q3 = State(); b4q4 = State(); b4q5 = State(); b4q6 = State(); b4q7 = State(); b4q8 = State(); b4q9 = State(); b4q10 = State()
+    b5q1 = State(); b5q2 = State(); b5q3 = State(); b5q4 = State(); b5q5 = State(); b5q6 = State(); b5q7 = State(); b5q8 = State()
+    b6q1 = State(); b6q2 = State(); b6q3 = State(); b6q4 = State(); b6q5 = State(); b6q6 = State(); b6q7 = State(); b6q8 = State()
 
 # --- МЕНЮ ---
 def get_main_menu(user_id):
@@ -720,7 +724,7 @@ async def menu_find(callback: types.CallbackQuery, state: FSMContext):
                     await msg.edit_text("Вы уже нашли друг друга! Проверьте чат.")
                     release_conn(conn)
                     return
-                elif status in ['user1_yes', 'user2_yes']:
+                elif status in ['user1_yes', 'user2_yes', 'pending']:
                     await msg.edit_text("Запрос уже отправлен. Ждем ответа.")
                     release_conn(conn)
                     return
@@ -789,10 +793,15 @@ async def accept_match(callback: types.CallbackQuery, state: FSMContext):
     elif (u1 == user_id and status == 'user2_yes') or (u2 == user_id and status == 'user1_yes'):
         cur.execute("UPDATE matches SET status = 'both_yes' WHERE (user1_id = %s AND user2_id = %s) OR (user1_id = %s AND user2_id = %s)", (user_id, target_id, target_id, user_id))
         conn.commit()
-        release_conn(conn)
         
+        # БАГ ИСПРАВЛЕН: Сначала берем данные обоих, потом закрываем соединение
         cur.execute("SELECT name, age, city, photo_id FROM users WHERE user_id = %s", (target_id,))
         user = cur.fetchone()
+        
+        cur.execute("SELECT name, age, city, photo_id FROM users WHERE user_id = %s", (user_id,))
+        user1 = cur.fetchone()
+        
+        release_conn(conn)
         
         text = (f"УРА! Вы оба согласились! 🎉\n\n"
                 f"Знакомься:\n"
@@ -808,9 +817,6 @@ async def accept_match(callback: types.CallbackQuery, state: FSMContext):
         if user[3]: await callback.message.answer_photo(photo=user[3], caption=text, reply_markup=builder.as_markup())
         else: await callback.message.answer(text, reply_markup=builder.as_markup())
             
-        cur.execute("SELECT name, age, city, photo_id FROM users WHERE user_id = %s", (user_id,))
-        user1 = cur.fetchone()
-        
         text1 = (f"УРА! Вы оба согласились! 🎉\n\n"
                 f"Знакомься:\n"
                 f"Имя: {user1[0]}\n"
