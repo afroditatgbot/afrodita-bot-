@@ -11,7 +11,6 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from aiohttp import web
 
 # ==========================================
-# ВСТАВЬ СВОЙ ТОКЕН И СТРОКУ ПОДКЛЮЧЕНИЯ!
 TOKEN = "9052563800:AAHCEU7SH2BOXreMarnWyky98UG6Cyj12Xc"
 DATABASE_URL = "postgresql://neondb_owner:npg_jwDPFV4dWGR3@ep-lingering-smoke-bek0qffa-pooler.c-9.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require"
 # ==========================================
@@ -101,7 +100,6 @@ def release_conn(conn):
 
 def init_db():
     global db_pool
-    # Просто подключаемся, таблицы уже созданы через SQL Editor
     db_pool = psycopg2.pool.SimpleConnectionPool(1, 20, DATABASE_URL)
 
 def is_profile_created(user_id):
@@ -123,7 +121,10 @@ def is_block_passed(user_id, block):
 def is_all_tests_passed(user_id):
     conn = get_conn()
     cur = conn.cursor()
-    cur.execute("SELECT b1q1, b2q1, b3q1, b4q1, b5q1, b6q1 FROM users WHERE user_id = %s", (user_id,))
+    cur.execute("""
+        SELECT b1q10, b2q10, b3q8, b4q10, b5q8, b6q8 
+        FROM users WHERE user_id = %s
+    """, (user_id,))
     row = cur.fetchone()
     release_conn(conn)
     if not row:
@@ -209,6 +210,7 @@ def calculate_compatibility(block, ans1_list, ans2_list):
     
     return 50
 
+# --- ФУНКЦИЯ ПОИСКА С ПОРОГОМ 80% ---
 def find_best_match(user_id):
     conn = get_conn()
     cur = conn.cursor()
@@ -250,7 +252,8 @@ def find_best_match(user_id):
         
         avg_score = total_score / 6
         
-        if avg_score > best_score:
+        # СОХРАНЯЕМ ТОЛЬКО ЕСЛИ БОЛЬШЕ 80%
+        if avg_score >= 80 and avg_score > best_score:
             best_score = avg_score
             best_match = {"user_id": other[0], "name": other[1], "age": other[2], "city": other[3], "score": avg_score}
             
@@ -380,7 +383,7 @@ async def process_photo(message: types.Message, state: FSMContext):
 @dp.callback_query(F.data == "menu_tests")
 async def menu_tests(callback: types.CallbackQuery, state: FSMContext):
     if not is_profile_created(callback.from_user.id):
-        await callback.message.answer("Сначала покажи мне себя, смертный. 🌹 Заполни анкету (кнопка «📝 Заполнить анкету»), и тогда я открою тебе тайны тестов!", reply_markup=get_main_menu(callback.from_user.id))
+        await callback.message.answer("Сначала покажи мне себя, смертный. 🌹 Заполни анкету!", reply_markup=get_main_menu(callback.from_user.id))
         await callback.answer()
         return
     if is_all_tests_passed(callback.from_user.id):
@@ -450,6 +453,7 @@ async def process_answer(callback: types.CallbackQuery, state: FSMContext):
         cur.execute(f"UPDATE users SET {cols} WHERE user_id = %s", values)
         conn.commit()
         release_conn(conn)
+        
         if is_all_tests_passed(callback.from_user.id):
             msg = "Блок пройден! 🎉 Это был последний блок. Теперь я знаю о тебе всё! Можешь искать пару."
         else:
@@ -468,7 +472,9 @@ async def menu_find(callback: types.CallbackQuery, state: FSMContext):
         await callback.message.answer("Ты не прошел все тесты! 🌹 Пройди оставшиеся блоки!", reply_markup=get_main_menu(callback.from_user.id))
         await callback.answer()
         return
+    
     match = find_best_match(callback.from_user.id)
+    
     if not match:
         await callback.message.answer("Я просмотрела смертных, но пока не вижу достойного тебя. 🏛️\nВозможно, твоя половинка еще не заполнила анкету.", reply_markup=get_main_menu(callback.from_user.id))
     else:
@@ -489,7 +495,14 @@ async def menu_find(callback: types.CallbackQuery, state: FSMContext):
         cur.execute("INSERT INTO matches (user1_id, user2_id, status) VALUES (%s, %s, 'pending')", (callback.from_user.id, match['user_id']))
         conn.commit()
         release_conn(conn)
-        text = f"Я нашла для тебя человека! 🌹\n\nИмя: {match['name']}\nВозраст: {match['age']}\nГород: {match['city']}\n\nВаша совместимость: {match['score']:.0f}%\n\nХочешь посмотреть, кто это?"
+        
+        text = (f"Я нашла для тебя человека! 🌹\n\n"
+                f"Имя: {match['name']}\n"
+                f"Возраст: {match['age']}\n"
+                f"Город: {match['city']}\n\n"
+                f"Совместимость: {match['score']:.0f}%\n\n"
+                f"Хочешь посмотреть, кто это?")
+        
         builder = InlineKeyboardBuilder()
         builder.button(text="❤️ Да, интересно", callback_data=f"accept_match_{match['user_id']}")
         builder.button(text="❌ Нет, в меню", callback_data="back_to_menu")
@@ -520,31 +533,56 @@ async def accept_match(callback: types.CallbackQuery, state: FSMContext):
         cur.execute("UPDATE matches SET status = %s WHERE (user1_id = %s AND user2_id = %s) OR (user1_id = %s AND user2_id = %s)", (new_status, user_id, target_id, target_id, user_id))
         conn.commit()
         release_conn(conn)
+        
         builder = InlineKeyboardBuilder()
         builder.button(text="❤️ Да, интересно", callback_data=f"accept_match_{user_id}")
         builder.button(text="❌ Нет, в меню", callback_data="back_to_menu")
-        await bot.send_message(target_id, "У меня для тебя новость! 🌹 Я нашла человека, который очень подходит тебе. Хочешь посмотреть?", reply_markup=builder.as_markup())
+        
+        await bot.send_message(target_id, 
+            "У меня для тебя новость! 🌹 Я нашла человека, который очень подходит тебе. Хочешь посмотреть?", 
+            reply_markup=builder.as_markup())
+        
         await callback.message.edit_text("Отлично! Я отправила ему запрос. Ждем ответа.", reply_markup=get_main_menu(user_id))
+        
     elif (u1 == user_id and status == 'user2_yes') or (u2 == user_id and status == 'user1_yes'):
         cur.execute("UPDATE matches SET status = 'both_yes' WHERE (user1_id = %s AND user2_id = %s) OR (user1_id = %s AND user2_id = %s)", (user_id, target_id, target_id, user_id))
         conn.commit()
         release_conn(conn)
+        
         cur.execute("SELECT name, age, city, photo_id FROM users WHERE user_id = %s", (target_id,))
         user = cur.fetchone()
-        text = f"УРА! Вы оба согласились! 🎉\n\nЗнакомься:\nИмя: {user[0]}\nВозраст: {user[1]}\nГород: {user[2]}\n\nЧтобы связаться, нажми на кнопку ниже."
+        
+        text = (f"УРА! Вы оба согласились! 🎉\n\n"
+                f"Знакомься:\n"
+                f"Имя: {user[0]}\n"
+                f"Возраст: {user[1]}\n"
+                f"Город: {user[2]}\n\n"
+                f"Чтобы связаться, нажми на кнопку ниже.")
+        
         builder = InlineKeyboardBuilder()
         builder.button(text="❤️ Написать", url=f"tg://user?id={target_id}")
         builder.adjust(1)
+        
         if user[3]: await callback.message.answer_photo(photo=user[3], caption=text, reply_markup=builder.as_markup())
         else: await callback.message.answer(text, reply_markup=builder.as_markup())
+            
         cur.execute("SELECT name, age, city, photo_id FROM users WHERE user_id = %s", (user_id,))
         user1 = cur.fetchone()
-        text1 = f"УРА! Вы оба согласились! 🎉\n\nЗнакомься:\nИмя: {user1[0]}\nВозраст: {user1[1]}\nГород: {user1[2]}\n\nЧтобы связаться, нажми на кнопку ниже."
+        
+        text1 = (f"УРА! Вы оба согласились! 🎉\n\n"
+                f"Знакомься:\n"
+                f"Имя: {user1[0]}\n"
+                f"Возраст: {user1[1]}\n"
+                f"Город: {user1[2]}\n\n"
+                f"Чтобы связаться, нажми на кнопку ниже.")
+        
         builder1 = InlineKeyboardBuilder()
         builder1.button(text="❤️ Написать", url=f"tg://user?id={user_id}")
         builder1.adjust(1)
+        
         if user1[3]: await bot.send_photo(chat_id=target_id, photo=user1[3], caption=text1, reply_markup=builder1.as_markup())
         else: await bot.send_message(chat_id=target_id, text=text1, reply_markup=builder1.as_markup())
+            
     else:
         await callback.message.answer("Вы уже согласились! Проверьте чат.")
         release_conn(conn)
