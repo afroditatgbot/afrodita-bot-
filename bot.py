@@ -13,7 +13,7 @@ from aiohttp import web
 # ==========================================
 TOKEN = "9052563800:AAHCEU7SH2BOXreMarnWyky98UG6Cyj12Xc"
 DATABASE_URL ="postgresql://neondb_owner:npg_jwDPFV4dWGR3@ep-lingering-smoke-bek0qffa-pooler.c-9.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require"
-ADMIN_ID = 8875219736  # Твой ID
+ADMIN_ID = 8875219736
 # ==========================================
 
 logging.basicConfig(level=logging.INFO)
@@ -338,7 +338,6 @@ class Form(StatesGroup):
     gender = State()
     orientation = State()
     photo = State()
-    # Явное объявление состояний для вопросов (убран мертвый locals())
     b1q1 = State(); b1q2 = State(); b1q3 = State(); b1q4 = State(); b1q5 = State(); b1q6 = State(); b1q7 = State(); b1q8 = State(); b1q9 = State(); b1q10 = State()
     b2q1 = State(); b2q2 = State(); b2q3 = State(); b2q4 = State(); b2q5 = State(); b2q6 = State(); b2q7 = State(); b2q8 = State(); b2q9 = State(); b2q10 = State()
     b3q1 = State(); b3q2 = State(); b3q3 = State(); b3q4 = State(); b3q5 = State(); b3q6 = State(); b3q7 = State(); b3q8 = State()
@@ -683,7 +682,12 @@ async def process_answer(callback: types.CallbackQuery, state: FSMContext):
             await callback.message.answer(msg)
             found = await check_and_notify_match(callback.from_user.id)
             if not found:
-                await callback.message.answer("Я просмотрела смертных, но пока не вижу достойного тебя. 🏛️\nНе спеши. Возможно, твоя половинка еще не заполнила анкету. Я напишу тебе, как только кто-то появится (с совместимостью 80%+).")
+                await callback.message.answer(
+                    "Я просмотрела смертных, но пока не вижу того, кто идеально тебе подходит. 🏛️\n\n"
+                    "Но это не значит, что нужно сидеть и ждать у экрана! Твоя анкета уже в базе, и я ищу в фоне. "
+                    "Ты можешь заниматься своими делами. Как только появится человек, с которым у вас совместимость 80%+, "
+                    "я сразу же напишу вам обоим. А вы уже решите, писать друг другу или нет."
+                )
             await bot.send_message(ADMIN_ID, f"✅ **{callback.from_user.first_name}** прошел все тесты.")
         else:
             msg = f"Блок {block} пройден! 🌟 Можешь пройти следующий блок или искать пару."
@@ -709,8 +713,10 @@ async def menu_find(callback: types.CallbackQuery, state: FSMContext):
         
         if not match:
             await msg.edit_text(
-                "Я просмотрела смертных, но пока не вижу достойного тебя. 🏛️\n\n"
-                "Не спеши. Настоящая любовь не терпит суеты. Возможно, твоя половинка еще не заполнила анкету. Я напишу тебе, как только кто-то появится (с совместимостью 80%+)."
+                "Я просмотрела смертных, но пока не вижу того, кто идеально тебе подходит. 🏛️\n\n"
+                "Но это не значит, что нужно сидеть и ждать у экрана! Твоя анкета уже в базе, и я ищу в фоне. "
+                "Ты можешь заниматься своими делами. Как только появится человек, с которым у вас совместимость 80%+, "
+                "я сразу же напишу вам обоим. А вы уже решите, писать друг другу или нет."
             )
         else:
             conn = get_conn()
@@ -750,8 +756,10 @@ async def menu_find(callback: types.CallbackQuery, state: FSMContext):
     except Exception as e:
         print(f"ОШИБКА ПОИСКА: {e}")
         await msg.edit_text(
-            "Я просмотрела смертных, но пока не вижу достойного тебя. 🏛️\n\n"
-            "Не спеши. Настоящая любовь не терпит суеты. Возможно, твоя половинка еще не заполнила анкету. Я напишу тебе, как только кто-то появится (с совместимостью 80%+)."
+            "Я просмотрела смертных, но пока не вижу того, кто идеально тебе подходит. 🏛️\n\n"
+            "Но это не значит, что нужно сидеть и ждать у экрана! Твоя анкета уже в базе, и я ищу в фоне. "
+            "Ты можешь заниматься своими делами. Как только появится человек, с которым у вас совместимость 80%+, "
+            "я сразу же напишу вам обоим. А вы уже решите, писать друг другу или нет."
         )
         
     await callback.answer()
