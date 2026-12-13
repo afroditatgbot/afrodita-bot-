@@ -13,6 +13,7 @@ from aiohttp import web
 # ==========================================
 TOKEN = "9052563800:AAHCEU7SH2BOXreMarnWyky98UG6Cyj12Xc"
 DATABASE_URL = "postgresql://neondb_owner:npg_jwDPFV4dWGR3@ep-lingering-smoke-bek0qffa-pooler.c-9.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require"
+ADMIN_ID = 8875219736  # Твой ID для админки
 # ==========================================
 
 logging.basicConfig(level=logging.INFO)
@@ -210,7 +211,6 @@ def calculate_compatibility(block, ans1_list, ans2_list):
     
     return 50
 
-# --- ФУНКЦИЯ ПОИСКА С ПОРОГОМ 80% ---
 def find_best_match(user_id):
     conn = get_conn()
     cur = conn.cursor()
@@ -252,7 +252,6 @@ def find_best_match(user_id):
         
         avg_score = total_score / 6
         
-        # СОХРАНЯЕМ ТОЛЬКО ЕСЛИ БОЛЬШЕ 80%
         if avg_score >= 80 and avg_score > best_score:
             best_score = avg_score
             best_match = {"user_id": other[0], "name": other[1], "age": other[2], "city": other[3], "score": avg_score}
@@ -297,8 +296,68 @@ async def cmd_start(message: types.Message, state: FSMContext):
         )
     await message.answer(welcome_text, reply_markup=get_main_menu(message.from_user.id))
 
+# --- АДМИН-ПАНЕЛЬ (СПИСОК АНКЕТ) ---
+@dp.message(Command("peoplecheck"))
+async def cmd_peoplecheck(message: types.Message):
+    if message.from_user.id != ADMIN_ID:
+        await message.answer("У вас нет прав для этой команды. 🌹")
+        return
+
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute("SELECT user_id, name, age, city, photo_id FROM users ORDER BY user_id LIMIT 1")
+    user = cur.fetchone()
+    release_conn(conn)
+
+    if not user:
+        await message.answer("В базе пока нет анкет.")
+        return
+
+    text = f"Анкета:\nИмя: {user[1]}\nВозраст: {user[2]}\nГород: {user[3]}"
+    builder = InlineKeyboardBuilder()
+    builder.button(text="❤️ Написать", url=f"tg://user?id={user[0]}")
+    builder.button(text="➡️ Далее", callback_data=f"next_user_{user[0]}")
+    builder.adjust(1)
+    
+    if user[4]:
+        await message.answer_photo(photo=user[4], caption=text, reply_markup=builder.as_markup())
+    else:
+        await message.answer(text, reply_markup=builder.as_markup())
+
+@dp.callback_query(F.data.startswith("next_user_"))
+async def next_user(callback: types.CallbackQuery):
+    if callback.from_user.id != ADMIN_ID:
+        await callback.answer("Нет прав.", show_alert=True)
+        return
+
+    last_id = int(callback.data.replace("next_user_", ""))
+    
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute("SELECT user_id, name, age, city, photo_id FROM users WHERE user_id > %s ORDER BY user_id LIMIT 1", (last_id,))
+    user = cur.fetchone()
+    release_conn(conn)
+
+    if not user:
+        await callback.message.answer("Это была последняя анкета. 🌹")
+        return
+
+    text = f"Анкета:\nИмя: {user[1]}\nВозраст: {user[2]}\nГород: {user[3]}"
+    builder = InlineKeyboardBuilder()
+    builder.button(text="❤️ Написать", url=f"tg://user?id={user[0]}")
+    builder.button(text="➡️ Далее", callback_data=f"next_user_{user[0]}")
+    builder.adjust(1)
+    
+    if user[4]:
+        await callback.message.answer_photo(photo=user[4], caption=text, reply_markup=builder.as_markup())
+    else:
+        await callback.message.answer(text, reply_markup=builder.as_markup())
+
+# --- СТАТИСТИКА ---
 @dp.message(Command("afroditainfo"))
 async def cmd_info(message: types.Message):
+    if message.from_user.id != ADMIN_ID:
+        return # Скрываем от обычных людей
     conn = get_conn()
     cur = conn.cursor()
     cur.execute("SELECT COUNT(*) FROM users")
@@ -453,7 +512,6 @@ async def process_answer(callback: types.CallbackQuery, state: FSMContext):
         cur.execute(f"UPDATE users SET {cols} WHERE user_id = %s", values)
         conn.commit()
         release_conn(conn)
-        
         if is_all_tests_passed(callback.from_user.id):
             msg = "Блок пройден! 🎉 Это был последний блок. Теперь я знаю о тебе всё! Можешь искать пару."
         else:
@@ -476,7 +534,11 @@ async def menu_find(callback: types.CallbackQuery, state: FSMContext):
     match = find_best_match(callback.from_user.id)
     
     if not match:
-        await callback.message.answer("Я просмотрела смертных, но пока не вижу достойного тебя. 🏛️\nВозможно, твоя половинка еще не заполнила анкету.", reply_markup=get_main_menu(callback.from_user.id))
+        await callback.message.answer(
+            "Я просмотрела смертных, но пока не вижу достойного тебя (совместимость менее 80%). 🏛️\n\n"
+            "Не спеши. Настоящая любовь не терпит суеты. Возможно, твоя половинка еще не заполнила анкету. Загляни позже.", 
+            reply_markup=get_main_menu(callback.from_user.id)
+        )
     else:
         conn = get_conn()
         cur = conn.cursor()
