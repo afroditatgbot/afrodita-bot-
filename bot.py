@@ -338,6 +338,12 @@ class Form(StatesGroup):
     gender = State()
     orientation = State()
     photo = State()
+    # Редактирование
+    edit_name = State()
+    edit_age = State()
+    edit_city = State()
+    edit_photo = State()
+    # Тесты
     b1q1 = State(); b1q2 = State(); b1q3 = State(); b1q4 = State(); b1q5 = State(); b1q6 = State(); b1q7 = State(); b1q8 = State(); b1q9 = State(); b1q10 = State()
     b2q1 = State(); b2q2 = State(); b2q3 = State(); b2q4 = State(); b2q5 = State(); b2q6 = State(); b2q7 = State(); b2q8 = State(); b2q9 = State(); b2q10 = State()
     b3q1 = State(); b3q2 = State(); b3q3 = State(); b3q4 = State(); b3q5 = State(); b3q6 = State(); b3q7 = State(); b3q8 = State()
@@ -391,16 +397,38 @@ async def cmd_peoplecheck(message: types.Message):
     builder = InlineKeyboardBuilder()
     builder.button(text="📊 Посмотреть ответы", callback_data=f"admin_view_{user[0]}")
     builder.button(text="💘 Совместимость со мной", callback_data=f"admin_comp_{user[0]}")
+    builder.button(text="🔮 Пророчество", callback_data=f"admin_prophecy_{user[0]}")
     builder.button(text="❤️ Написать", url=f"tg://user?id={user[0]}")
     builder.button(text="🗑 Удалить", callback_data=f"admin_del_{user[0]}")
     builder.button(text="➡️ Далее", callback_data=f"next_user_{user[0]}")
     builder.button(text="⬅️ В меню", callback_data="back_to_menu")
-    builder.adjust(1, 1, 1, 2, 1)
+    builder.adjust(1, 1, 1, 1, 2, 1)
     
     if user[4]:
         await message.answer_photo(photo=user[4], caption=text, reply_markup=builder.as_markup())
     else:
         await message.answer(text, reply_markup=builder.as_markup())
+
+@dp.callback_query(F.data.startswith("admin_prophecy_"))
+async def admin_prophecy(callback: types.CallbackQuery):
+    if callback.from_user.id != ADMIN_ID:
+        await callback.answer("Нет прав.", show_alert=True)
+        return
+    
+    target_id = int(callback.data.replace("admin_prophecy_", ""))
+    prophecy_text = (
+        "🔮 **Пророчество от Афродиты**\n\n"
+        "Смертный, я вижу твою анкету. Но я чувствую фальшь. "
+        "Пожалуйста, поставь свое **настоящее фото** и укажи **настоящее имя**. "
+        "Я ищу для тебя реального человека, а не маску. "
+        "Только с честностью ты найдешь свою судьбу."
+    )
+    try:
+        await bot.send_message(target_id, prophecy_text, parse_mode="Markdown")
+        await callback.message.answer("✅ Пророчество отправлено.")
+    except Exception as e:
+        await callback.message.answer(f"❌ Не удалось отправить: {e}")
+    await callback.answer()
 
 @dp.callback_query(F.data.startswith("admin_view_"))
 async def admin_view_answers(callback: types.CallbackQuery):
@@ -487,11 +515,12 @@ async def next_user(callback: types.CallbackQuery):
     builder = InlineKeyboardBuilder()
     builder.button(text="📊 Посмотреть ответы", callback_data=f"admin_view_{user[0]}")
     builder.button(text="💘 Совместимость со мной", callback_data=f"admin_comp_{user[0]}")
+    builder.button(text="🔮 Пророчество", callback_data=f"admin_prophecy_{user[0]}")
     builder.button(text="❤️ Написать", url=f"tg://user?id={user[0]}")
     builder.button(text="🗑 Удалить", callback_data=f"admin_del_{user[0]}")
     builder.button(text="➡️ Далее", callback_data=f"next_user_{user[0]}")
     builder.button(text="⬅️ В меню", callback_data="back_to_menu")
-    builder.adjust(1, 1, 1, 2, 1)
+    builder.adjust(1, 1, 1, 1, 2, 1)
     
     if user[4]:
         await callback.message.answer_photo(photo=user[4], caption=text, reply_markup=builder.as_markup())
@@ -582,7 +611,11 @@ async def process_gender(callback: types.CallbackQuery, state: FSMContext):
 @dp.callback_query(Form.orientation)
 async def process_orientation(callback: types.CallbackQuery, state: FSMContext):
     await state.update_data(orientation=callback.data)
-    await callback.message.edit_text("Отправь свое фото (одним сообщением с картинкой).")
+    await callback.message.edit_text(
+        "Отправь свое фото (одним сообщением с картинкой).\n\n"
+        "🔮 Пожалуйста, используй **настоящее фото и имя**. Я ищу для тебя реального человека, а не маску.",
+        parse_mode="Markdown"
+    )
     await state.set_state(Form.photo)
 
 @dp.message(Form.photo, F.photo)
@@ -602,249 +635,92 @@ async def process_photo(message: types.Message, state: FSMContext):
     await bot.send_message(ADMIN_ID, f"👤 **Новая анкета!**\nИмя: {data['name']}\nВозраст: {data['age']}\nГород: {data['city']}")
     await state.clear()
 
-# --- ТЕСТЫ ---
-@dp.callback_query(F.data == "menu_tests")
-async def menu_tests(callback: types.CallbackQuery, state: FSMContext):
-    if not is_profile_created(callback.from_user.id):
-        await callback.message.answer("Сначала покажи мне себя, смертный. 🌹 Заполни анкету!", reply_markup=get_main_menu(callback.from_user.id))
-        await callback.answer()
-        return
-    if is_all_tests_passed(callback.from_user.id):
-        await callback.message.answer("Я уже знаю о твоем темпераменте, сексе, любимых хобби и ценностях. 🌹\nТесты нельзя проходить дважды.", reply_markup=get_main_menu(callback.from_user.id))
-        await callback.answer()
-        return
+# --- РЕДАКТИРОВАНИЕ АНКЕТЫ ---
+@dp.callback_query(F.data == "edit_profile")
+async def edit_profile(callback: types.CallbackQuery, state: FSMContext):
     builder = InlineKeyboardBuilder()
-    block_names = {1: "1. Темперамент", 2: "2. Привязанность", 3: "3. Языки любви", 4: "4. Секс", 5: "5. Ценности", 6: "6. Хобби"}
-    has_available = False
-    for b in range(1, 7):
-        if not is_block_passed(callback.from_user.id, b):
-            builder.button(text=block_names[b], callback_data=f"start_b{b}")
-            has_available = True
-    if not has_available:
-        await callback.answer("Все тесты уже пройдены!", show_alert=True)
-        return
-    builder.adjust(2)
-    await callback.message.edit_text("Прежде чем я начну искать близкую тебе душу, ты должен рассказать мне о себе. С чего продолжим?", reply_markup=builder.as_markup())
+    builder.button(text="Имя", callback_data="edit_name")
+    builder.button(text="Возраст", callback_data="edit_age")
+    builder.button(text="Город", callback_data="edit_city")
+    builder.button(text="Фото", callback_data="edit_photo")
+    builder.button(text="⬅️ Назад", callback_data="back_to_menu")
+    builder.adjust(2, 2, 1)
+    await callback.message.answer("Что ты хочешь изменить?", reply_markup=builder.as_markup())
     await callback.answer()
 
-@dp.callback_query(F.data.startswith("start_b"))
-async def start_block(callback: types.CallbackQuery, state: FSMContext):
-    block_num = int(callback.data.replace("start_b", ""))
-    if is_block_passed(callback.from_user.id, block_num):
-        await callback.answer("Ты уже проходил этот блок! Я всё помню. 🌹", show_alert=True)
-        return
-    await state.update_data(current_block=block_num, current_q=1)
-    await ask_question(callback.message, block_num, 1, state)
+@dp.callback_query(F.data == "edit_name")
+async def edit_name(callback: types.CallbackQuery, state: FSMContext):
+    await callback.message.answer("Введи новое имя:")
+    await state.set_state(Form.edit_name)
     await callback.answer()
 
-async def ask_question(message: types.Message, block: int, q_num: int, state: FSMContext):
-    q_text = QUESTIONS[f"block{block}"][q_num-1]
-    builder = InlineKeyboardBuilder()
-    builder.button(text="Согласен", callback_data="yes")
-    builder.button(text="Скорее да", callback_data="rather_yes")
-    builder.button(text="Нейтрально", callback_data="neutral")
-    builder.button(text="Скорее нет", callback_data="rather_no")
-    builder.button(text="Не согласен", callback_data="no")
-    builder.adjust(2)
-    await message.answer(f"Блок {block}, Вопрос {q_num}/{len(QUESTIONS[f'block{block}'])}:\n\n{q_text}", reply_markup=builder.as_markup())
-    await state.set_state(getattr(Form, f"b{block}q{q_num}"))
-
-@dp.callback_query(F.data.in_({"yes", "rather_yes", "neutral", "rather_no", "no"}))
-async def process_answer(callback: types.CallbackQuery, state: FSMContext):
-    data = await state.get_data()
-    block = data.get('current_block')
-    q_num = data.get('current_q')
-    if not block or not q_num:
-        await callback.answer("Ошибка. Начни тест заново.", show_alert=True)
-        return
-    col_name = f"b{block}q{q_num}"
-    await state.update_data(**{col_name: callback.data})
-    await callback.message.edit_text(f"Блок {block}, Вопрос {q_num}: Ответ принят ✅")
-    await callback.answer()
-    q_num += 1
-    await state.update_data(current_q=q_num)
-    total_q = len(QUESTIONS[f"block{block}"])
-    if q_num <= total_q:
-        await ask_question(callback.message, block, q_num, state)
-    else:
-        final_data = await state.get_data()
-        conn = get_conn()
-        cur = conn.cursor()
-        cols = ", ".join([f"b{block}q{i} = %s" for i in range(1, total_q + 1)])
-        values = [final_data.get(f"b{block}q{i}") for i in range(1, total_q + 1)]
-        values.append(callback.from_user.id)
-        cur.execute(f"UPDATE users SET {cols} WHERE user_id = %s", values)
-        conn.commit()
-        release_conn(conn)
-        
-        if is_all_tests_passed(callback.from_user.id):
-            msg = "Блок пройден! 🎉 Это был последний блок. Теперь я знаю о тебе всё! Ищу пару..."
-            await callback.message.answer(msg)
-            found = await check_and_notify_match(callback.from_user.id)
-            if not found:
-                await callback.message.answer(
-                    "Я просмотрела смертных, но пока не вижу того, кто идеально тебе подходит. 🏛️\n\n"
-                    "Но это не значит, что нужно сидеть и ждать у экрана! Твоя анкета уже в базе, и я ищу в фоне. "
-                    "Ты можешь заниматься своими делами. Как только появится человек, с которым у вас совместимость 80%+, "
-                    "я сразу же напишу вам обоим. А вы уже решите, писать друг другу или нет."
-                )
-            await bot.send_message(ADMIN_ID, f"✅ **{callback.from_user.first_name}** прошел все тесты.")
-        else:
-            msg = f"Блок {block} пройден! 🌟 Можешь пройти следующий блок или искать пару."
-            await callback.message.answer(msg, reply_markup=get_main_menu(callback.from_user.id))
-        await state.clear()
-
-# --- ПОИСК ПАРЫ (РУЧНОЙ) ---
-@dp.callback_query(F.data == "menu_find")
-async def menu_find(callback: types.CallbackQuery, state: FSMContext):
-    if not is_profile_created(callback.from_user.id):
-        await callback.message.answer("Сначала покажи мне себя, смертный. 🌹 Заполни анкету.", reply_markup=get_main_menu(callback.from_user.id))
-        await callback.answer()
-        return
-    if not is_all_tests_passed(callback.from_user.id):
-        await callback.message.answer("Ты не прошел все тесты! 🌹 Пройди оставшиеся блоки!", reply_markup=get_main_menu(callback.from_user.id))
-        await callback.answer()
-        return
-    
-    msg = await callback.message.answer("Ищу для тебя пару... 🔍")
-    
-    try:
-        match = find_best_match(callback.from_user.id)
-        
-        if not match:
-            await msg.edit_text(
-                "Я просмотрела смертных, но пока не вижу того, кто идеально тебе подходит. 🏛️\n\n"
-                "Но это не значит, что нужно сидеть и ждать у экрана! Твоя анкета уже в базе, и я ищу в фоне. "
-                "Ты можешь заниматься своими делами. Как только появится человек, с которым у вас совместимость 80%+, "
-                "я сразу же напишу вам обоим. А вы уже решите, писать друг другу или нет."
-            )
-        else:
-            conn = get_conn()
-            cur = conn.cursor()
-            cur.execute("SELECT status FROM matches WHERE (user1_id = %s AND user2_id = %s) OR (user1_id = %s AND user2_id = %s)", (callback.from_user.id, match['user_id'], match['user_id'], callback.from_user.id))
-            existing = cur.fetchone()
-            
-            if existing:
-                status = existing[0]
-                if status == 'both_yes':
-                    await msg.edit_text("Вы уже нашли друг друга! Проверьте чат.")
-                    release_conn(conn)
-                    return
-                elif status in ['user1_yes', 'user2_yes', 'pending']:
-                    await msg.edit_text("Запрос уже отправлен. Ждем ответа.")
-                    release_conn(conn)
-                    return
-
-            cur.execute("INSERT INTO matches (user1_id, user2_id, status) VALUES (%s, %s, 'pending')", (callback.from_user.id, match['user_id']))
-            conn.commit()
-            release_conn(conn)
-            
-            text = (f"Я нашла для тебя человека! 🌹\n\n"
-                    f"Имя: {match['name']}\n"
-                    f"Возраст: {match['age']}\n"
-                    f"Город: {match['city']}\n\n"
-                    f"Совместимость: {match['score']:.0f}%\n\n"
-                    f"Хочешь посмотреть, кто это?")
-            
-            builder = InlineKeyboardBuilder()
-            builder.button(text="❤️ Да, интересно", callback_data=f"accept_match_{match['user_id']}")
-            builder.button(text="❌ Нет, в меню", callback_data="back_to_menu")
-            builder.adjust(1)
-            
-            await msg.edit_text(text, reply_markup=builder.as_markup())
-            
-    except Exception as e:
-        print(f"ОШИБКА ПОИСКА: {e}")
-        await msg.edit_text(
-            "Я просмотрела смертных, но пока не вижу того, кто идеально тебе подходит. 🏛️\n\n"
-            "Но это не значит, что нужно сидеть и ждать у экрана! Твоя анкета уже в базе, и я ищу в фоне. "
-            "Ты можешь заниматься своими делами. Как только появится человек, с которым у вас совместимость 80%+, "
-            "я сразу же напишу вам обоим. А вы уже решите, писать друг другу или нет."
-        )
-        
-    await callback.answer()
-
-# --- СОГЛАСИЕ ---
-@dp.callback_query(F.data.startswith("accept_match_"))
-async def accept_match(callback: types.CallbackQuery, state: FSMContext):
-    target_id = int(callback.data.replace("accept_match_", ""))
-    user_id = callback.from_user.id
+@dp.message(Form.edit_name)
+async def process_edit_name(message: types.Message, state: FSMContext):
     conn = get_conn()
     cur = conn.cursor()
-    cur.execute("SELECT user1_id, user2_id, status FROM matches WHERE (user1_id = %s AND user2_id = %s) OR (user1_id = %s AND user2_id = %s)", (user_id, target_id, target_id, user_id))
-    match_row = cur.fetchone()
-    if not match_row:
-        await callback.answer("Ошибка: запрос не найден.", show_alert=True)
-        release_conn(conn)
-        return
-    u1, u2, status = match_row
-    if status == 'both_yes':
-        await callback.message.answer("Вы уже согласились! Проверьте чат.")
-        release_conn(conn)
-        return
-    if (u1 == user_id and status == 'pending') or (u2 == user_id and status == 'pending'):
-        new_status = 'user1_yes' if u1 == user_id else 'user2_yes'
-        cur.execute("UPDATE matches SET status = %s WHERE (user1_id = %s AND user2_id = %s) OR (user1_id = %s AND user2_id = %s)", (new_status, user_id, target_id, target_id, user_id))
-        conn.commit()
-        release_conn(conn)
-        
-        builder = InlineKeyboardBuilder()
-        builder.button(text="❤️ Да, интересно", callback_data=f"accept_match_{user_id}")
-        builder.button(text="❌ Нет, в меню", callback_data="back_to_menu")
-        
-        await bot.send_message(target_id, 
-            "У меня для тебя новость! 🌹 Я нашла человека, который очень подходит тебе. Хочешь посмотреть?", 
-            reply_markup=builder.as_markup())
-        
-        await callback.message.edit_text("Отлично! Я отправила ему запрос. Ждем ответа.", reply_markup=get_main_menu(user_id))
-        
-    elif (u1 == user_id and status == 'user2_yes') or (u2 == user_id and status == 'user1_yes'):
-        cur.execute("UPDATE matches SET status = 'both_yes' WHERE (user1_id = %s AND user2_id = %s) OR (user1_id = %s AND user2_id = %s)", (user_id, target_id, target_id, user_id))
-        conn.commit()
-        
-        # БАГ ИСПРАВЛЕН: Сначала берем данные обоих, потом закрываем соединение
-        cur.execute("SELECT name, age, city, photo_id FROM users WHERE user_id = %s", (target_id,))
-        user = cur.fetchone()
-        
-        cur.execute("SELECT name, age, city, photo_id FROM users WHERE user_id = %s", (user_id,))
-        user1 = cur.fetchone()
-        
-        release_conn(conn)
-        
-        text = (f"УРА! Вы оба согласились! 🎉\n\n"
-                f"Знакомься:\n"
-                f"Имя: {user[0]}\n"
-                f"Возраст: {user[1]}\n"
-                f"Город: {user[2]}\n\n"
-                f"Чтобы связаться, нажми на кнопку ниже.")
-        
-        builder = InlineKeyboardBuilder()
-        builder.button(text="❤️ Написать", url=f"tg://user?id={target_id}")
-        builder.adjust(1)
-        
-        if user[3]: await callback.message.answer_photo(photo=user[3], caption=text, reply_markup=builder.as_markup())
-        else: await callback.message.answer(text, reply_markup=builder.as_markup())
-            
-        text1 = (f"УРА! Вы оба согласились! 🎉\n\n"
-                f"Знакомься:\n"
-                f"Имя: {user1[0]}\n"
-                f"Возраст: {user1[1]}\n"
-                f"Город: {user1[2]}\n\n"
-                f"Чтобы связаться, нажми на кнопку ниже.")
-        
-        builder1 = InlineKeyboardBuilder()
-        builder1.button(text="❤️ Написать", url=f"tg://user?id={user_id}")
-        builder1.adjust(1)
-        
-        if user1[3]: await bot.send_photo(chat_id=target_id, photo=user1[3], caption=text1, reply_markup=builder1.as_markup())
-        else: await bot.send_message(chat_id=target_id, text=text1, reply_markup=builder1.as_markup())
-        
-        await bot.send_message(ADMIN_ID, f"💞 **Взаимная симпатия!**\n{user[0]} и {user1[0]} сошлись!")
-            
-    else:
-        await callback.message.answer("Вы уже согласились! Проверьте чат.")
-        release_conn(conn)
+    cur.execute("UPDATE users SET name = %s WHERE user_id = %s", (message.text, message.from_user.id))
+    conn.commit()
+    release_conn(conn)
+    await message.answer("Имя обновлено! 🌹", reply_markup=get_main_menu(message.from_user.id))
+    await state.clear()
+
+@dp.callback_query(F.data == "edit_age")
+async def edit_age(callback: types.CallbackQuery, state: FSMContext):
+    await callback.message.answer("Введи новый возраст:")
+    await state.set_state(Form.edit_age)
     await callback.answer()
+
+@dp.message(Form.edit_age)
+async def process_edit_age(message: types.Message, state: FSMContext):
+    try:
+        age = int(message.text)
+        if age < 18:
+            await message.answer("Твое сердце еще слишком юно для этого бота. 🌹 Приходи, когда повзрослеешь (18+).")
+            await state.clear()
+            return
+    except:
+        await message.answer("Введи цифрами...")
+        return
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute("UPDATE users SET age = %s WHERE user_id = %s", (str(age), message.from_user.id))
+    conn.commit()
+    release_conn(conn)
+    await message.answer("Возраст обновлен! 🌹", reply_markup=get_main_menu(message.from_user.id))
+    await state.clear()
+
+@dp.callback_query(F.data == "edit_city")
+async def edit_city(callback: types.CallbackQuery, state: FSMContext):
+    await callback.message.answer("Введи новый город:")
+    await state.set_state(Form.edit_city)
+    await callback.answer()
+
+@dp.message(Form.edit_city)
+async def process_edit_city(message: types.Message, state: FSMContext):
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute("UPDATE users SET city = %s WHERE user_id = %s", (message.text, message.from_user.id))
+    conn.commit()
+    release_conn(conn)
+    await message.answer("Город обновлен! 🌹", reply_markup=get_main_menu(message.from_user.id))
+    await state.clear()
+
+@dp.callback_query(F.data == "edit_photo")
+async def edit_photo(callback: types.CallbackQuery, state: FSMContext):
+    await callback.message.answer("Отправь новое фото:")
+    await state.set_state(Form.edit_photo)
+    await callback.answer()
+
+@dp.message(Form.edit_photo, F.photo)
+async def process_edit_photo(message: types.Message, state: FSMContext):
+    photo_id = message.photo[-1].file_id
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute("UPDATE users SET photo_id = %s WHERE user_id = %s", (photo_id, message.from_user.id))
+    conn.commit()
+    release_conn(conn)
+    await message.answer("Фото обновлено! 🌹", reply_markup=get_main_menu(message.from_user.id))
+    await state.clear()
 
 # --- ПРОФИЛЬ ---
 @dp.callback_query(F.data == "menu_profile")
@@ -860,6 +736,7 @@ async def menu_profile(callback: types.CallbackQuery, state: FSMContext):
     release_conn(conn)
     text = f"Твой профиль:\nИмя: {user[0]}\nВозраст: {user[1]}\nГород: {user[2]}"
     builder = InlineKeyboardBuilder()
+    builder.button(text="✏️ Изменить данные", callback_data="edit_profile")
     builder.button(text="🗑 Удалить анкету", callback_data="delete_profile")
     builder.button(text="⬅️ Назад в меню", callback_data="back_to_menu")
     builder.adjust(1)
