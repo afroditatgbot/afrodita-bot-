@@ -11,17 +11,18 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from aiohttp import web
 
 # ==========================================
+# ВСТАВЬ СВОЙ ТОКЕН И СТРОКУ ПОДКЛЮЧЕНИЯ!
 TOKEN = "9052563800:AAHCEU7SH2BOXreMarnWyky98UG6Cyj12Xc"
-DATABASE_URL "postgresql://neondb_owner:npg_jwDPFV4dWGR3@ep-lingering-smoke-bek0qffa-pooler.c-9.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require"
+DATABASE_URL = "postgresql://neondb_owner:npg_jwDPFV4dWGR3@ep-lingering-smoke-bek0qffa-pooler.c-9.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require"
 # ==========================================
 
 logging.basicConfig(level=logging.INFO)
 bot = Bot(token=TOKEN)
 dp = Dispatcher()
 
-# --- ФИНАЛЬНЫЕ ВОПРОСЫ (54 штуки) ---
+# --- ВОПРОСЫ ---
 QUESTIONS = {
-    "block1": [ # Темперамент (10)
+    "block1": [
         "Я легко завожу новые знакомства и чувствую себя комфортно в шумных компаниях.",
         "Мне сложно долго находиться в одиночестве, мне нужны люди вокруг.",
         "Я предпочитаю работать в команде, а не в одиночку.",
@@ -33,7 +34,7 @@ QUESTIONS = {
         "Я предпочитаю спонтанность и риск, а не четкий план на каждый день.",
         "Я быстро меняю свое мнение под влиянием эмоций."
     ],
-    "block2": [ # Привязанность (10)
+    "block2": [
         "Я часто боюсь, что партнер может меня разлюбить или бросить.",
         "Если партнер не отвечает на сообщение несколько часов, я начинаю паниковать.",
         "Мне нужно постоянное подтверждение того, что меня любят.",
@@ -45,7 +46,7 @@ QUESTIONS = {
         "Мне сложно открыто говорить о своих чувствах.",
         "Я часто отталкиваю партнера, когда он становится слишком близко."
     ],
-    "block3": [ # Языки любви (8)
+    "block3": [
         "Мне важнее, когда партнер обнимает меня, чем когда говорит слова поддержки.",
         "Я считаю, что настоящая любовь — это постоянная помощь в быту.",
         "Лучший подарок для меня — это совместно проведенное время наедине.",
@@ -55,7 +56,7 @@ QUESTIONS = {
         "Я ценю, когда партнер делает что-то по дому без моих просьб.",
         "Мне важно слышать слова благодарности и восхищения от партнера."
     ],
-    "block4": [ # Секс и Границы (10)
+    "block4": [
         "Я почти всегда готов(а) к сексу, даже спонтанно.",
         "Мне комфортно, если секс происходит 2-3 раза в неделю.",
         "Для меня секс — это важная потребность, и если его нет неделю, я чувствую дискомфорт.",
@@ -67,7 +68,7 @@ QUESTIONS = {
         "Для меня измена — это абсолютное табу, без исключений.",
         "Я считаю, что секс — это не главное в отношениях, важнее духовная близость."
     ],
-    "block5": [ # Ценности и Быт (8)
+    "block5": [
         "В семье должен быть общий бюджет (все деньги в одной кассе).",
         "У нас должен быть раздельный бюджет: каждый тратит свои деньги так, как хочет.",
         "Один человек в паре должен полностью контролировать финансы.",
@@ -77,7 +78,7 @@ QUESTIONS = {
         "Я считаю, что карьера важнее семьи.",
         "Я готов(а) помогать партнеру финансово, даже если это в ущерб мне."
     ],
-    "block6": [ # Хобби и Досуг (8)
+    "block6": [
         "В выходные я предпочитаю активный отдых (походы, спорт), а не лежать дома.",
         "Мне нравится проводить свободное время в шумных компаниях или на мероприятиях.",
         "Я люблю творческие занятия (рисование, музыка, фотография).",
@@ -100,36 +101,8 @@ def release_conn(conn):
 
 def init_db():
     global db_pool
+    # Просто подключаемся, таблицы уже созданы через SQL Editor
     db_pool = psycopg2.pool.SimpleConnectionPool(1, 20, DATABASE_URL)
-    
-    conn = get_conn()
-    cur = conn.cursor()
-    
-    # Динамически создаем колонки для всех блоков
-    cols = []
-    for b in range(1, 7):
-        for q in range(1, len(QUESTIONS[f"block{b}"]) + 1):
-            cols.append(f"b{b}q{q} TEXT")
-    cols_str = ", ".join(cols)
-    
-    cur.execute(f'''
-        CREATE TABLE IF NOT EXISTS users (
-            user_id BIGINT PRIMARY KEY,
-            name TEXT, age TEXT, city TEXT, gender TEXT, orientation TEXT, photo_id TEXT,
-            {cols_str}
-        )
-    ''')
-    cur.execute('''
-        CREATE TABLE IF NOT EXISTS matches (
-            id SERIAL PRIMARY KEY,
-            user1_id BIGINT,
-            user2_id BIGINT,
-            status TEXT DEFAULT 'pending',
-            UNIQUE(user1_id, user2_id)
-        )
-    ''')
-    conn.commit()
-    release_conn(conn)
 
 def is_profile_created(user_id):
     conn = get_conn()
@@ -161,7 +134,6 @@ def is_all_tests_passed(user_id):
 def calculate_compatibility(block, ans1_list, ans2_list):
     scale = {"yes": 5, "rather_yes": 4, "neutral": 3, "rather_no": 2, "no": 1}
     
-    # 1. Темперамент (ищем контраст, но не полную противоположность)
     if block == 1:
         total = 0
         for i in range(10):
@@ -174,7 +146,6 @@ def calculate_compatibility(block, ans1_list, ans2_list):
             except KeyError: pass
         return total / 10
 
-    # 2. Привязанность (матрица типов)
     elif block == 2:
         def get_type(ans_list):
             anxiety = sum(scale[ans_list[i]] for i in range(5)) / 5
@@ -196,7 +167,6 @@ def calculate_compatibility(block, ans1_list, ans2_list):
         t1, t2 = sorted([t1, t2])
         return matrix.get((t1, t2), 50)
 
-    # 3. Языки любви (строгое сходство)
     elif block == 3:
         total = 0
         for i in range(8):
@@ -206,12 +176,9 @@ def calculate_compatibility(block, ans1_list, ans2_list):
             except KeyError: pass
         return total / 8
 
-    # 4. Секс (сходство, но с жесткими стопами)
     elif block == 4:
-        # Стоп-факторы (Измена, Третий человек)
         if scale.get(ans1_list[8]) >= 4 and scale.get(ans2_list[8]) <= 2: return 0
         if scale.get(ans1_list[5]) >= 4 and scale.get(ans2_list[5]) <= 2: return 0
-        
         total = 0
         for i in range(10):
             try:
@@ -220,13 +187,9 @@ def calculate_compatibility(block, ans1_list, ans2_list):
             except KeyError: pass
         return total / 10
 
-    # 5. Ценности (сходство + стопы на детей и бюджет)
     elif block == 5:
-        # Стоп: Дети
         if scale.get(ans1_list[4]) >= 4 and scale.get(ans2_list[4]) <= 2: return 0
-        # Стоп: Бюджет (общий vs раздельный)
         if scale.get(ans1_list[0]) >= 4 and scale.get(ans2_list[1]) >= 4: return 10
-        
         total = 0
         for i in range(8):
             try:
@@ -235,7 +198,6 @@ def calculate_compatibility(block, ans1_list, ans2_list):
             except KeyError: pass
         return total / 8
 
-    # 6. Хобби (сходство)
     elif block == 6:
         total = 0
         for i in range(8):
@@ -251,7 +213,6 @@ def find_best_match(user_id):
     conn = get_conn()
     cur = conn.cursor()
     
-    # Берем ВСЕ ответы пользователя
     cols = []
     for b in range(1, 7):
         for q in range(1, len(QUESTIONS[f"block{b}"]) + 1):
@@ -270,7 +231,6 @@ def find_best_match(user_id):
     best_match = None
     best_score = 0
     
-    # Разбиваем ответы на блоки
     me_blocks = {}
     idx = 0
     for b in range(1, 7):
@@ -284,7 +244,6 @@ def find_best_match(user_id):
             other_blocks[b] = other[idx:idx+len(QUESTIONS[f"block{b}"])]
             idx += len(QUESTIONS[f"block{b}"])
         
-        # Считаем средний балл по всем 6 блокам
         total_score = 0
         for b in range(1, 7):
             total_score += calculate_compatibility(b, me_blocks[b], other_blocks[b])
@@ -310,7 +269,7 @@ class Form(StatesGroup):
         for q in range(1, len(QUESTIONS[f"block{b}"]) + 1):
             locals()[f"b{b}q{q}"] = State()
 
-# --- ГЛАВНОЕ МЕНЮ ---
+# --- МЕНЮ ---
 def get_main_menu(user_id):
     builder = InlineKeyboardBuilder()
     builder.button(text="📝 Заполнить анкету", callback_data="menu_anketa")
@@ -335,7 +294,6 @@ async def cmd_start(message: types.Message, state: FSMContext):
         )
     await message.answer(welcome_text, reply_markup=get_main_menu(message.from_user.id))
 
-# --- СТАТИСТИКА ---
 @dp.message(Command("afroditainfo"))
 async def cmd_info(message: types.Message):
     conn = get_conn()
