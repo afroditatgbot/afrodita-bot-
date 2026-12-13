@@ -260,41 +260,40 @@ def find_best_match(user_id):
     return best_match
 
 async def check_and_notify_match(user_id):
-    match = find_best_match(user_id)
-    
-    if not match:
-        return False
-    
-    conn = get_conn()
-    cur = conn.cursor()
-    
-    cur.execute("SELECT status FROM matches WHERE (user1_id = %s AND user2_id = %s) OR (user1_id = %s AND user2_id = %s)", (user_id, match['user_id'], match['user_id'], user_id))
-    existing = cur.fetchone()
-    if existing:
-        release_conn(conn)
-        return False
-        
-    cur.execute("INSERT INTO matches (user1_id, user2_id, status) VALUES (%s, %s, 'pending')", (user_id, match['user_id']))
-    conn.commit()
-    release_conn(conn)
-    
-    text = (f"Я нашла для тебя человека! 🌹\n\n"
-            f"Имя: {match['name']}\n"
-            f"Возраст: {match['age']}\n"
-            f"Город: {match['city']}\n\n"
-            f"Совместимость: {match['score']:.0f}%\n\n"
-            f"Хочешь посмотреть, кто это?")
-    
-    builder = InlineKeyboardBuilder()
-    builder.button(text="❤️ Да, интересно", callback_data=f"accept_match_{match['user_id']}")
-    builder.button(text="❌ Нет, в меню", callback_data="back_to_menu")
-    builder.adjust(1)
-    
     try:
+        match = find_best_match(user_id)
+        if not match:
+            return False
+        
+        conn = get_conn()
+        cur = conn.cursor()
+        
+        cur.execute("SELECT status FROM matches WHERE (user1_id = %s AND user2_id = %s) OR (user1_id = %s AND user2_id = %s)", (user_id, match['user_id'], match['user_id'], user_id))
+        existing = cur.fetchone()
+        if existing:
+            release_conn(conn)
+            return False
+            
+        cur.execute("INSERT INTO matches (user1_id, user2_id, status) VALUES (%s, %s, 'pending')", (user_id, match['user_id']))
+        conn.commit()
+        release_conn(conn)
+        
+        text = (f"Я нашла для тебя человека! 🌹\n\n"
+                f"Имя: {match['name']}\n"
+                f"Возраст: {match['age']}\n"
+                f"Город: {match['city']}\n\n"
+                f"Совместимость: {match['score']:.0f}%\n\n"
+                f"Хочешь посмотреть, кто это?")
+        
+        builder = InlineKeyboardBuilder()
+        builder.button(text="❤️ Да, интересно", callback_data=f"accept_match_{match['user_id']}")
+        builder.button(text="❌ Нет, в меню", callback_data="back_to_menu")
+        builder.adjust(1)
+        
         await bot.send_message(user_id, text, reply_markup=builder.as_markup())
         return True
     except Exception as e:
-        print(f"Ошибка отправки уведомления: {e}")
+        print(f"ОШИБКА В check_and_notify_match: {e}")
         return False
 
 # --- СОСТОЯНИЯ ---
@@ -647,14 +646,54 @@ async def menu_find(callback: types.CallbackQuery, state: FSMContext):
         await callback.answer()
         return
     
-    await callback.message.answer("Ищу для тебя пару... 🔍")
-    found = await check_and_notify_match(callback.from_user.id)
-    if not found:
-        await callback.message.answer(
-            "Я просмотрела смертных, но пока не вижу достойного тебя. 🏛️\n\n"
-            "Не спеши. Настоящая любовь не терпит суеты. Возможно, твоя половинка еще не заполнила анкету. Я напишу тебе, как только кто-то появится (с совместимостью 80%+).", 
-            reply_markup=get_main_menu(callback.from_user.id)
-        )
+    msg = await callback.message.answer("Ищу для тебя пару... 🔍")
+    try:
+        match = find_best_match(callback.from_user.id)
+        
+        if not match:
+            await msg.edit_text(
+                "Я просмотрела смертных, но пока не вижу достойного тебя. 🏛️\n\n"
+                "Не спеши. Настоящая любовь не терпит суеты. Возможно, твоя половинка еще не заполнила анкету. Я напишу тебе, как только кто-то появится (с совместимостью 80%+)."
+            )
+        else:
+            conn = get_conn()
+            cur = conn.cursor()
+            cur.execute("SELECT status FROM matches WHERE (user1_id = %s AND user2_id = %s) OR (user1_id = %s AND user2_id = %s)", (callback.from_user.id, match['user_id'], match['user_id'], callback.from_user.id))
+            existing = cur.fetchone()
+            
+            if existing:
+                status = existing[0]
+                if status == 'both_yes':
+                    await msg.edit_text("Вы уже нашли друг друга! Проверьте чат.")
+                    release_conn(conn)
+                    return
+                elif status in ['user1_yes', 'user2_yes']:
+                    await msg.edit_text("Запрос уже отправлен. Ждем ответа.")
+                    release_conn(conn)
+                    return
+
+            cur.execute("INSERT INTO matches (user1_id, user2_id, status) VALUES (%s, %s, 'pending')", (callback.from_user.id, match['user_id']))
+            conn.commit()
+            release_conn(conn)
+            
+            text = (f"Я нашла для тебя человека! 🌹\n\n"
+                    f"Имя: {match['name']}\n"
+                    f"Возраст: {match['age']}\n"
+                    f"Город: {match['city']}\n\n"
+                    f"Совместимость: {match['score']:.0f}%\n\n"
+                    f"Хочешь посмотреть, кто это?")
+            
+            builder = InlineKeyboardBuilder()
+            builder.button(text="❤️ Да, интересно", callback_data=f"accept_match_{match['user_id']}")
+            builder.button(text="❌ Нет, в меню", callback_data="back_to_menu")
+            builder.adjust(1)
+            
+            await msg.edit_text(text, reply_markup=builder.as_markup())
+            
+    except Exception as e:
+        print(f"ОШИБКА ПОИСКА: {e}")
+        await msg.edit_text("Произошла ошибка при поиске. Попробуйте позже. 🌹")
+        
     await callback.answer()
 
 # --- СОГЛАСИЕ ---
