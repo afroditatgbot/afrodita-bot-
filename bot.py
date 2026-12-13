@@ -387,7 +387,7 @@ async def menu_find(callback: types.CallbackQuery, state: FSMContext):
             await callback.message.answer(text, reply_markup=get_main_menu(callback.from_user.id))
     await callback.answer()
 
-# --- МОЙ ПРОФИЛЬ (С кнопкой Назад) ---
+# --- МОЙ ПРОФИЛЬ (ИСПРАВЛЕНО) ---
 @dp.callback_query(F.data == "menu_profile")
 async def menu_profile(callback: types.CallbackQuery, state: FSMContext):
     if not is_profile_created(callback.from_user.id):
@@ -414,7 +414,7 @@ async def menu_profile(callback: types.CallbackQuery, state: FSMContext):
         await callback.message.answer(text, reply_markup=builder.as_markup())
     await callback.answer()
 
-# --- ПОДТВЕРЖДЕНИЕ УДАЛЕНИЯ ---
+# --- ПОДТВЕРЖДЕНИЕ УДАЛЕНИЯ (ИСПРАВЛЕНО) ---
 @dp.callback_query(F.data == "delete_profile")
 async def confirm_delete(callback: types.CallbackQuery, state: FSMContext):
     text = ("Ты уверен, что хочешь удалить анкету? 🌹\n\n"
@@ -425,7 +425,7 @@ async def confirm_delete(callback: types.CallbackQuery, state: FSMContext):
     builder.button(text="Нет, я остаюсь", callback_data="back_to_menu")
     builder.adjust(1)
     
-    await callback.message.edit_text(text, reply_markup=builder.as_markup())
+    await callback.message.answer(text, reply_markup=builder.as_markup())
     await callback.answer()
 
 @dp.callback_query(F.data == "confirm_delete_yes")
@@ -436,13 +436,13 @@ async def delete_profile(callback: types.CallbackQuery, state: FSMContext):
     conn.commit()
     release_conn(conn)
     
-    await callback.message.edit_text("Твоя анкета и все ответы удалены. 🌹 Ты можешь создать новую в любой момент.")
+    await callback.message.answer("Твоя анкета и все ответы удалены. 🌹 Ты можешь создать новую в любой момент.")
     await callback.answer()
 
-# --- КНОПКА НАЗАД ---
+# --- КНОПКА НАЗАД (ИСПРАВЛЕНО) ---
 @dp.callback_query(F.data == "back_to_menu")
 async def back_to_menu(callback: types.CallbackQuery, state: FSMContext):
-    await callback.message.edit_text("Возвращаемся в главное меню.", reply_markup=get_main_menu(callback.from_user.id))
+    await callback.message.answer("Возвращаемся в главное меню.", reply_markup=get_main_menu(callback.from_user.id))
     await callback.answer()
 
 # --- ВЕБ-СЕРВЕР ---
