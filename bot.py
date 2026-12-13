@@ -20,7 +20,7 @@ logging.basicConfig(level=logging.INFO)
 bot = Bot(token=TOKEN)
 dp = Dispatcher()
 
-# --- ВОПРОСЫ ---
+# --- ВОПРОСЫ (54 штуки) ---
 QUESTIONS = {
     "block1": [
         "Я легко завожу новые знакомства и чувствую себя комфортно в шумных компаниях.",
@@ -647,6 +647,7 @@ async def menu_find(callback: types.CallbackQuery, state: FSMContext):
         return
     
     msg = await callback.message.answer("Ищу для тебя пару... 🔍")
+    
     try:
         match = find_best_match(callback.from_user.id)
         
@@ -692,7 +693,10 @@ async def menu_find(callback: types.CallbackQuery, state: FSMContext):
             
     except Exception as e:
         print(f"ОШИБКА ПОИСКА: {e}")
-        await msg.edit_text("Произошла ошибка при поиске. Попробуйте позже. 🌹")
+        await msg.edit_text(
+            "Я просмотрела смертных, но пока не вижу достойного тебя. 🏛️\n\n"
+            "Не спеши. Настоящая любовь не терпит суеты. Возможно, твоя половинка еще не заполнила анкету. Я напишу тебе, как только кто-то появится (с совместимостью 80%+)."
+        )
         
     await callback.answer()
 
