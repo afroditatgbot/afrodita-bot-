@@ -14,6 +14,7 @@ from aiohttp import web
 TOKEN = "9052563800:AAHCEU7SH2BOXreMarnWyky98UG6Cyj12Xc"
 DATABASE_URL ="postgresql://neondb_owner:npg_jwDPFV4dWGR3@ep-lingering-smoke-bek0qffa-pooler.c-9.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require"
 ADMIN_ID = 8875219736
+CHANNEL_LINK = "https://t.me/afrofita_bot_news" # Ссылка на канал
 # ==========================================
 
 logging.basicConfig(level=logging.INFO)
@@ -338,7 +339,6 @@ class Form(StatesGroup):
     gender = State()
     orientation = State()
     photo = State()
-    # Редактирование
     edit_name = State()
     edit_age = State()
     edit_city = State()
@@ -359,6 +359,7 @@ def get_main_menu(user_id):
         builder.button(text="🧠 Пройти тесты", callback_data="menu_tests")
     builder.button(text="🔍 Найти пару", callback_data="menu_find")
     builder.button(text="👤 Мой профиль", callback_data="menu_profile")
+    builder.button(text="📢 Новости", url=CHANNEL_LINK)
     builder.adjust(1)
     return builder.as_markup()
 
