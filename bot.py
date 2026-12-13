@@ -12,8 +12,8 @@ from aiohttp import web
 
 # ==========================================
 # ВСТАВЬ СВОЙ ТОКЕН И СТРОКУ ПОДКЛЮЧЕНИЯ!
-TOKEN = "9052563800:AAHCEU7SH2BOXreMarnWyky98UG6Cyj12Xc"
-DATABASE_URL = "postgresql://neondb_owner:npg_jwDPFV4dWGR3@ep-lingering-smoke-bek0qffa-pooler.c-9.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require"
+TOKEN = "СЮДА_ВСТАВЬ_ТОКЕН"
+DATABASE_URL = "СЮДА_ВСТАВЬ_СТРОКУ_ИЗ_NEON"
 # ==========================================
 
 logging.basicConfig(level=logging.INFO)
@@ -68,11 +68,9 @@ def is_profile_created(user_id):
     release_conn(conn)
     return user is not None
 
-# Проверка, пройден ли конкретный блок
 def is_block_passed(user_id, block):
     conn = get_conn()
     cur = conn.cursor()
-    # Берем первый вопрос из блока, если он заполнен - блок пройден
     cur.execute(f"SELECT b{block}q1 FROM users WHERE user_id = %s", (user_id,))
     row = cur.fetchone()
     release_conn(conn)
@@ -243,7 +241,7 @@ async def process_photo(message: types.Message, state: FSMContext):
     await message.answer("Анкета с фото сохранена! Теперь можешь пройти тесты.", reply_markup=get_main_menu(message.from_user.id))
     await state.clear()
 
-# --- УМНОЕ МЕНЮ ТЕСТОВ ---
+# --- ТЕСТЫ ---
 @dp.callback_query(F.data == "menu_tests")
 async def menu_tests(callback: types.CallbackQuery, state: FSMContext):
     if not is_profile_created(callback.from_user.id):
@@ -260,15 +258,10 @@ async def menu_tests(callback: types.CallbackQuery, state: FSMContext):
         await callback.answer()
         return
 
-    # Собираем только те блоки, которые ЕЩЕ НЕ пройдены
     builder = InlineKeyboardBuilder()
     block_names = {
-        1: "1. Темперамент", 
-        2: "2. Привязанность", 
-        3: "3. Языки любви", 
-        4: "4. Секс и Границы", 
-        5: "5. Ценности и Быт", 
-        6: "6. Хобби и Досуг"
+        1: "1. Темперамент", 2: "2. Привязанность", 3: "3. Языки любви",
+        4: "4. Секс и Границы", 5: "5. Ценности и Быт", 6: "6. Хобби и Досуг"
     }
     
     has_available_blocks = False
@@ -278,19 +271,16 @@ async def menu_tests(callback: types.CallbackQuery, state: FSMContext):
             has_available_blocks = True
             
     if not has_available_blocks:
-        # Сюда мы не должны попасть из-за проверки выше, но на всякий случай
         await callback.answer("Все тесты уже пройдены!", show_alert=True)
         return
 
     builder.adjust(2)
-    
     await callback.message.edit_text(
         "Прежде чем я начну искать близкую тебе душу, ты должен рассказать мне о себе. С чего продолжим?", 
         reply_markup=builder.as_markup()
     )
     await callback.answer()
 
-# --- ЗАЩИТА ОТ ПОВТОРНОГО ПРОХОЖДЕНИЯ (Если нажали старую кнопку) ---
 @dp.callback_query(F.data.startswith("start_b"))
 async def start_block(callback: types.CallbackQuery, state: FSMContext):
     block_num = int(callback.data.replace("start_b", ""))
@@ -397,7 +387,7 @@ async def menu_find(callback: types.CallbackQuery, state: FSMContext):
             await callback.message.answer(text, reply_markup=get_main_menu(callback.from_user.id))
     await callback.answer()
 
-# --- МОЙ ПРОФИЛЬ ---
+# --- МОЙ ПРОФИЛЬ (С кнопкой Назад) ---
 @dp.callback_query(F.data == "menu_profile")
 async def menu_profile(callback: types.CallbackQuery, state: FSMContext):
     if not is_profile_created(callback.from_user.id):
@@ -415,6 +405,7 @@ async def menu_profile(callback: types.CallbackQuery, state: FSMContext):
     
     builder = InlineKeyboardBuilder()
     builder.button(text="🗑 Удалить анкету", callback_data="delete_profile")
+    builder.button(text="⬅️ Назад в меню", callback_data="back_to_menu")
     builder.adjust(1)
     
     if user[3]:
@@ -423,8 +414,21 @@ async def menu_profile(callback: types.CallbackQuery, state: FSMContext):
         await callback.message.answer(text, reply_markup=builder.as_markup())
     await callback.answer()
 
-# --- УДАЛЕНИЕ ПРОФИЛЯ ---
+# --- ПОДТВЕРЖДЕНИЕ УДАЛЕНИЯ ---
 @dp.callback_query(F.data == "delete_profile")
+async def confirm_delete(callback: types.CallbackQuery, state: FSMContext):
+    text = ("Ты уверен, что хочешь удалить анкету? 🌹\n\n"
+            "Возможно, твоя половинка уже ищет тебя. Если ты уйдешь, эта встреча может не случиться.")
+    
+    builder = InlineKeyboardBuilder()
+    builder.button(text="Да, удалить", callback_data="confirm_delete_yes")
+    builder.button(text="Нет, я остаюсь", callback_data="back_to_menu")
+    builder.adjust(1)
+    
+    await callback.message.edit_text(text, reply_markup=builder.as_markup())
+    await callback.answer()
+
+@dp.callback_query(F.data == "confirm_delete_yes")
 async def delete_profile(callback: types.CallbackQuery, state: FSMContext):
     conn = get_conn()
     cur = conn.cursor()
@@ -432,7 +436,13 @@ async def delete_profile(callback: types.CallbackQuery, state: FSMContext):
     conn.commit()
     release_conn(conn)
     
-    await callback.message.answer("Твоя анкета и все ответы удалены. 🌹 Ты можешь создать новую в любой момент.", reply_markup=get_main_menu(callback.from_user.id))
+    await callback.message.edit_text("Твоя анкета и все ответы удалены. 🌹 Ты можешь создать новую в любой момент.")
+    await callback.answer()
+
+# --- КНОПКА НАЗАД ---
+@dp.callback_query(F.data == "back_to_menu")
+async def back_to_menu(callback: types.CallbackQuery, state: FSMContext):
+    await callback.message.edit_text("Возвращаемся в главное меню.", reply_markup=get_main_menu(callback.from_user.id))
     await callback.answer()
 
 # --- ВЕБ-СЕРВЕР ---
@@ -458,4 +468,3 @@ if __name__ == "__main__":
         asyncio.run(main())
     except KeyboardInterrupt:
         print("Афродита уснула...")
-    
