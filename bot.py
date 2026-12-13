@@ -11,8 +11,8 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from aiohttp import web
 
 # ==========================================
-TOKEN = "СЮДА_ВСТАВЬ_ТОКЕН"
-DATABASE_URL = "СЮДА_ВСТАВЬ_СТРОКУ_ИЗ_NEON"
+TOKEN = "9052563800:AAHCEU7SH2BOXreMarnWyky98UG6Cyj12Xc"
+DATABASE_URL = "postgresql://neondb_owner:npg_jwDPFV4dWGR3@ep-lingering-smoke-bek0qffa-pooler.c-9.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require"
 ADMIN_ID = 8875219736  # Твой ID
 # ==========================================
 
@@ -20,7 +20,7 @@ logging.basicConfig(level=logging.INFO)
 bot = Bot(token=TOKEN)
 dp = Dispatcher()
 
-# --- ВОПРОСЫ (54 штуки) ---
+# --- ВОПРОСЫ ---
 QUESTIONS = {
     "block1": [
         "Я легко завожу новые знакомства и чувствую себя комфортно в шумных компаниях.",
@@ -261,8 +261,9 @@ def find_best_match(user_id):
 
 async def check_and_notify_match(user_id):
     match = find_best_match(user_id)
+    
     if not match:
-        return
+        return False
     
     conn = get_conn()
     cur = conn.cursor()
@@ -271,7 +272,7 @@ async def check_and_notify_match(user_id):
     existing = cur.fetchone()
     if existing:
         release_conn(conn)
-        return
+        return False
         
     cur.execute("INSERT INTO matches (user1_id, user2_id, status) VALUES (%s, %s, 'pending')", (user_id, match['user_id']))
     conn.commit()
@@ -291,11 +292,10 @@ async def check_and_notify_match(user_id):
     
     try:
         await bot.send_message(user_id, text, reply_markup=builder.as_markup())
+        return True
     except Exception as e:
         print(f"Ошибка отправки уведомления: {e}")
-
-    await bot.send_message(ADMIN_ID, f"💞 **Новое совпадение!**\nПользователь {user_id} нашел пару {match['user_id']} с совместимостью {match['score']:.0f}%", parse_mode="Markdown")
-
+        return False
 
 # --- СОСТОЯНИЯ ---
 class Form(StatesGroup):
@@ -389,7 +389,6 @@ async def admin_view_answers(callback: types.CallbackQuery):
         await callback.answer("Ошибка.", show_alert=True)
         return
 
-    # Расшифровка ответов в текст
     scale_text = {"yes": "Согл", "rather_yes": "Скор.да", "neutral": "Нейтр", "rather_no": "Скор.нет", "no": "Нет"}
     
     text = f"📝 **Ответы пользователя {target_id}:**\n\n"
@@ -401,11 +400,10 @@ async def admin_view_answers(callback: types.CallbackQuery):
             ans = row[idx]
             ans_text = scale_text.get(ans, "—")
             text += f"{q+1}. {ans_text} | "
-            if (q+1) % 4 == 0: text += "\n" # Перенос строки каждые 4 ответа
+            if (q+1) % 4 == 0: text += "\n"
         text += "\n\n"
         idx += len(QUESTIONS[f"block{b}"])
 
-    # Отправляем частями, если текст слишком длинный
     if len(text) > 4000:
         for i in range(0, len(text), 4000):
             await callback.message.answer(text[i:i+4000], parse_mode="Markdown")
@@ -628,7 +626,9 @@ async def process_answer(callback: types.CallbackQuery, state: FSMContext):
         if is_all_tests_passed(callback.from_user.id):
             msg = "Блок пройден! 🎉 Это был последний блок. Теперь я знаю о тебе всё! Ищу пару..."
             await callback.message.answer(msg)
-            await check_and_notify_match(callback.from_user.id)
+            found = await check_and_notify_match(callback.from_user.id)
+            if not found:
+                await callback.message.answer("Я просмотрела смертных, но пока не вижу достойного тебя. 🏛️\nНе спеши. Возможно, твоя половинка еще не заполнила анкету. Я напишу тебе, как только кто-то появится (с совместимостью 80%+).")
             await bot.send_message(ADMIN_ID, f"✅ **{callback.from_user.first_name}** прошел все тесты.")
         else:
             msg = f"Блок {block} пройден! 🌟 Можешь пройти следующий блок или искать пару."
@@ -648,7 +648,13 @@ async def menu_find(callback: types.CallbackQuery, state: FSMContext):
         return
     
     await callback.message.answer("Ищу для тебя пару... 🔍")
-    await check_and_notify_match(callback.from_user.id)
+    found = await check_and_notify_match(callback.from_user.id)
+    if not found:
+        await callback.message.answer(
+            "Я просмотрела смертных, но пока не вижу достойного тебя. 🏛️\n\n"
+            "Не спеши. Настоящая любовь не терпит суеты. Возможно, твоя половинка еще не заполнила анкету. Я напишу тебе, как только кто-то появится (с совместимостью 80%+).", 
+            reply_markup=get_main_menu(callback.from_user.id)
+        )
     await callback.answer()
 
 # --- СОГЛАСИЕ ---
