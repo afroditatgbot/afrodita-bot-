@@ -116,7 +116,7 @@ def find_best_match(user_id):
         
         if score > best_score:
             best_score = score
-            best_match = {"name": other[1], "age": other[2], "city": other[3], "score": score}
+            best_match = {"user_id": other[0], "name": other[1], "age": other[2], "city": other[3], "score": score}
             
     release_conn(conn)
     return best_match
@@ -169,6 +169,35 @@ async def cmd_start(message: types.Message, state: FSMContext):
         )
         
     await message.answer(welcome_text, reply_markup=get_main_menu(message.from_user.id))
+
+# --- КОМАНДА СТАТИСТИКИ ---
+@dp.message(Command("afroditainfo"))
+async def cmd_info(message: types.Message):
+    conn = get_conn()
+    cur = conn.cursor()
+    
+    cur.execute("SELECT COUNT(*) FROM users")
+    total_users = cur.fetchone()[0]
+    
+    cur.execute("SELECT COUNT(*) FROM users WHERE b1q1 IS NOT NULL")
+    tested_users = cur.fetchone()[0]
+    
+    cur.execute("SELECT COUNT(*) FROM users WHERE gender = 'gender_male'")
+    males = cur.fetchone()[0]
+    
+    cur.execute("SELECT COUNT(*) FROM users WHERE gender = 'gender_female'")
+    females = cur.fetchone()[0]
+    
+    release_conn(conn)
+    
+    text = (
+        "📊 **Статистика Афродиты:**\n\n"
+        f"👥 Всего анкет: {total_users}\n"
+        f"✅ Прошли все тесты: {tested_users}\n"
+        f"♂ Мужчин: {males}\n"
+        f"♀ Женщин: {females}"
+    )
+    await message.answer(text, parse_mode="Markdown")
 
 # --- АНКЕТА ---
 @dp.callback_query(F.data == "menu_anketa")
@@ -347,7 +376,7 @@ async def process_answer(callback: types.CallbackQuery, state: FSMContext):
         await callback.message.answer(msg, reply_markup=get_main_menu(callback.from_user.id))
         await state.clear()
 
-# --- ПОИСК ПАРЫ ---
+# --- ПОИСК ПАРЫ (С кнопками) ---
 @dp.callback_query(F.data == "menu_find")
 async def menu_find(callback: types.CallbackQuery, state: FSMContext):
     if not is_profile_created(callback.from_user.id):
@@ -371,7 +400,7 @@ async def menu_find(callback: types.CallbackQuery, state: FSMContext):
     else:
         conn = get_conn()
         cur = conn.cursor()
-        cur.execute("SELECT photo_id FROM users WHERE name = %s", (match['name'],))
+        cur.execute("SELECT photo_id FROM users WHERE user_id = %s", (match['user_id'],))
         photo = cur.fetchone()
         release_conn(conn)
         
@@ -381,13 +410,19 @@ async def menu_find(callback: types.CallbackQuery, state: FSMContext):
                 f"Город: {match['city']}\n\n"
                 f"Ваша совместимость: {match['score']:.0f}%")
         
+        # Создаем кнопки для карточки
+        builder = InlineKeyboardBuilder()
+        builder.button(text="❤️ Написать", url=f"tg://user?id={match['user_id']}")
+        builder.button(text="⬅️ В меню", callback_data="back_to_menu")
+        builder.adjust(1)
+        
         if photo and photo[0]:
-            await callback.message.answer_photo(photo=photo[0], caption=text, reply_markup=get_main_menu(callback.from_user.id))
+            await callback.message.answer_photo(photo=photo[0], caption=text, reply_markup=builder.as_markup())
         else:
-            await callback.message.answer(text, reply_markup=get_main_menu(callback.from_user.id))
+            await callback.message.answer(text, reply_markup=builder.as_markup())
     await callback.answer()
 
-# --- МОЙ ПРОФИЛЬ (ИСПРАВЛЕНО) ---
+# --- МОЙ ПРОФИЛЬ ---
 @dp.callback_query(F.data == "menu_profile")
 async def menu_profile(callback: types.CallbackQuery, state: FSMContext):
     if not is_profile_created(callback.from_user.id):
@@ -414,7 +449,7 @@ async def menu_profile(callback: types.CallbackQuery, state: FSMContext):
         await callback.message.answer(text, reply_markup=builder.as_markup())
     await callback.answer()
 
-# --- ПОДТВЕРЖДЕНИЕ УДАЛЕНИЯ (ИСПРАВЛЕНО) ---
+# --- ПОДТВЕРЖДЕНИЕ УДАЛЕНИЯ ---
 @dp.callback_query(F.data == "delete_profile")
 async def confirm_delete(callback: types.CallbackQuery, state: FSMContext):
     text = ("Ты уверен, что хочешь удалить анкету? 🌹\n\n"
@@ -439,7 +474,7 @@ async def delete_profile(callback: types.CallbackQuery, state: FSMContext):
     await callback.message.answer("Твоя анкета и все ответы удалены. 🌹 Ты можешь создать новую в любой момент.")
     await callback.answer()
 
-# --- КНОПКА НАЗАД (ИСПРАВЛЕНО) ---
+# --- КНОПКА НАЗАД ---
 @dp.callback_query(F.data == "back_to_menu")
 async def back_to_menu(callback: types.CallbackQuery, state: FSMContext):
     await callback.message.answer("Возвращаемся в главное меню.", reply_markup=get_main_menu(callback.from_user.id))
