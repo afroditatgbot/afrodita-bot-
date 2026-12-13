@@ -12,7 +12,7 @@ from aiohttp import web
 
 # ==========================================
 TOKEN = "9052563800:AAHCEU7SH2BOXreMarnWyky98UG6Cyj12Xc"
-DATABASE_URL = "postgresql://neondb_owner:npg_jwDPFV4dWGR3@ep-lingering-smoke-bek0qffa-pooler.c-9.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require"
+DATABASE_URL ="postgresql://neondb_owner:npg_jwDPFV4dWGR3@ep-lingering-smoke-bek0qffa-pooler.c-9.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require"
 ADMIN_ID = 8875219736  # Твой ID
 # ==========================================
 
@@ -259,6 +259,40 @@ def find_best_match(user_id):
     release_conn(conn)
     return best_match
 
+# --- ЛИЧНАЯ СОВМЕСТИМОСТЬ С АДМИНОМ ---
+def check_compatibility_with_admin(target_id):
+    conn = get_conn()
+    cur = conn.cursor()
+    cols = []
+    for b in range(1, 7):
+        for q in range(1, len(QUESTIONS[f"block{b}"]) + 1):
+            cols.append(f"b{b}q{q}")
+    cols_str = ", ".join(cols)
+    
+    cur.execute(f"SELECT {cols_str} FROM users WHERE user_id = %s", (ADMIN_ID,))
+    admin_row = cur.fetchone()
+    
+    cur.execute(f"SELECT {cols_str} FROM users WHERE user_id = %s", (target_id,))
+    target_row = cur.fetchone()
+    release_conn(conn)
+    
+    if not admin_row or not target_row:
+        return None
+        
+    admin_blocks = {}
+    target_blocks = {}
+    idx = 0
+    for b in range(1, 7):
+        admin_blocks[b] = admin_row[idx:idx+len(QUESTIONS[f"block{b}"])]
+        target_blocks[b] = target_row[idx:idx+len(QUESTIONS[f"block{b}"])]
+        idx += len(QUESTIONS[f"block{b}"])
+        
+    total_score = 0
+    for b in range(1, 7):
+        total_score += calculate_compatibility(b, admin_blocks[b], target_blocks[b])
+        
+    return total_score / 6
+
 async def check_and_notify_match(user_id):
     try:
         match = find_best_match(user_id)
@@ -353,11 +387,12 @@ async def cmd_peoplecheck(message: types.Message):
     text = f"Анкета:\nИмя: {user[1]}\nВозраст: {user[2]}\nГород: {user[3]}"
     builder = InlineKeyboardBuilder()
     builder.button(text="📊 Посмотреть ответы", callback_data=f"admin_view_{user[0]}")
+    builder.button(text="💘 Совместимость со мной", callback_data=f"admin_comp_{user[0]}")
     builder.button(text="❤️ Написать", url=f"tg://user?id={user[0]}")
     builder.button(text="🗑 Удалить", callback_data=f"admin_del_{user[0]}")
     builder.button(text="➡️ Далее", callback_data=f"next_user_{user[0]}")
     builder.button(text="⬅️ В меню", callback_data="back_to_menu")
-    builder.adjust(1, 1, 2, 1)
+    builder.adjust(1, 1, 1, 2, 1)
     
     if user[4]:
         await message.answer_photo(photo=user[4], caption=text, reply_markup=builder.as_markup())
@@ -411,6 +446,22 @@ async def admin_view_answers(callback: types.CallbackQuery):
     
     await callback.answer()
 
+@dp.callback_query(F.data.startswith("admin_comp_"))
+async def admin_comp_with_me(callback: types.CallbackQuery):
+    if callback.from_user.id != ADMIN_ID:
+        await callback.answer("Нет прав.", show_alert=True)
+        return
+    
+    target_id = int(callback.data.replace("admin_comp_", ""))
+    score = check_compatibility_with_admin(target_id)
+    
+    if score is None:
+        await callback.answer("Недостаточно данных для расчета.", show_alert=True)
+        return
+        
+    await callback.message.answer(f"💘 Твоя совместимость с этим человеком: **{score:.0f}%**", parse_mode="Markdown")
+    await callback.answer()
+
 @dp.callback_query(F.data.startswith("next_user_"))
 async def next_user(callback: types.CallbackQuery):
     if callback.from_user.id != ADMIN_ID:
@@ -432,11 +483,12 @@ async def next_user(callback: types.CallbackQuery):
     text = f"Анкета:\nИмя: {user[1]}\nВозраст: {user[2]}\nГород: {user[3]}"
     builder = InlineKeyboardBuilder()
     builder.button(text="📊 Посмотреть ответы", callback_data=f"admin_view_{user[0]}")
+    builder.button(text="💘 Совместимость со мной", callback_data=f"admin_comp_{user[0]}")
     builder.button(text="❤️ Написать", url=f"tg://user?id={user[0]}")
     builder.button(text="🗑 Удалить", callback_data=f"admin_del_{user[0]}")
     builder.button(text="➡️ Далее", callback_data=f"next_user_{user[0]}")
     builder.button(text="⬅️ В меню", callback_data="back_to_menu")
-    builder.adjust(1, 1, 2, 1)
+    builder.adjust(1, 1, 1, 2, 1)
     
     if user[4]:
         await callback.message.answer_photo(photo=user[4], caption=text, reply_markup=builder.as_markup())
