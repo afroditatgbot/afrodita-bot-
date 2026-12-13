@@ -20,7 +20,17 @@ logging.basicConfig(level=logging.INFO)
 bot = Bot(token=TOKEN)
 dp = Dispatcher()
 
-# --- ПУЛ ПОДКЛЮЧЕНИЙ К POSTGRESQL ---
+# --- ВОПРОСЫ ---
+QUESTIONS = {
+    "block1": ["Я легко завожу новые знакомства.", "Мне часто тревожно, и я накручиваю себя по пустякам.", "Я предпочитаю спонтанность и риск.", "Я быстро обижаюсь на критику.", "Мне сложно долго быть в одиночестве.", "Я принимаю решения логикой, а не эмоциями."],
+    "block2": ["Если партнер не отвечает, я паникую.", "Мне становится тесно, если партнер рядом 24/7.", "Я боюсь, что меня разлюбят.", "В конфликтах я ухожу в себя.", "Я легко прошу прощения и обсуждаю проблемы.", "Мне важно, чтобы партнер постоянно доказывал любовь."],
+    "block3": ["Мне важнее объятия, чем слова поддержки.", "Любовь — это помощь в быту.", "Лучший подарок — время наедине.", "Я чувствую любовь через подарки.", "Без слов «я тебя люблю» отношения теряют смысл.", "Важно одинаковое понимание романтики."],
+    "block4": ["Я почти всегда готов(а) к сексу, даже спонтанно.", "Мне комфортно, если секс 2-3 раза в неделю.", "Без секса неделю я чувствую дискомфорт.", "Я открыт(а) к экспериментам.", "Я предпочитаю классический секс.", "Мне интересен опыт с третьим человеком.", "Нормально, если партнер смотрит порно без меня.", "Я готов(а) обсуждать сексуальные фантазии."],
+    "block5": ["В семье должен быть общий бюджет.", "У нас должен быть раздельный бюджет.", "Один человек должен контролировать финансы.", "Я готов(а) тратить время на уборку каждый день.", "Я хочу детей в ближайшие 2-3 года.", "Я за традиционные роли."],
+    "block6": ["В выходные я предпочитаю активный отдых.", "Мне нравится проводить время в шумных компаниях.", "Я люблю творческие занятия.", "Я регулярно занимаюсь спортом.", "Я предпочитаю читать книги и смотреть документалки.", "Идеальный вечер — дома с партнером за фильмом."]
+}
+
+# --- ПУЛ ПОДКЛЮЧЕНИЙ ---
 db_pool = None
 
 def get_conn():
@@ -50,15 +60,33 @@ def init_db():
     conn.commit()
     release_conn(conn)
 
-# --- ВОПРОСЫ ---
-QUESTIONS = {
-    "block1": ["Я легко завожу новые знакомства.", "Мне часто тревожно, и я накручиваю себя по пустякам.", "Я предпочитаю спонтанность и риск.", "Я быстро обижаюсь на критику.", "Мне сложно долго быть в одиночестве.", "Я принимаю решения логикой, а не эмоциями."],
-    "block2": ["Если партнер не отвечает, я паникую.", "Мне становится тесно, если партнер рядом 24/7.", "Я боюсь, что меня разлюбят.", "В конфликтах я ухожу в себя.", "Я легко прошу прощения и обсуждаю проблемы.", "Мне важно, чтобы партнер постоянно доказывал любовь."],
-    "block3": ["Мне важнее объятия, чем слова поддержки.", "Любовь — это помощь в быту.", "Лучший подарок — время наедине.", "Я чувствую любовь через подарки.", "Без слов «я тебя люблю» отношения теряют смысл.", "Важно одинаковое понимание романтики."],
-    "block4": ["Я почти всегда готов(а) к сексу, даже спонтанно.", "Мне комфортно, если секс 2-3 раза в неделю.", "Без секса неделю я чувствую дискомфорт.", "Я открыт(а) к экспериментам.", "Я предпочитаю классический секс.", "Мне интересен опыт с третьим человеком.", "Нормально, если партнер смотрит порно без меня.", "Я готов(а) обсуждать сексуальные фантазии."],
-    "block5": ["В семье должен быть общий бюджет.", "У нас должен быть раздельный бюджет.", "Один человек должен контролировать финансы.", "Я готов(а) тратить время на уборку каждый день.", "Я хочу детей в ближайшие 2-3 года.", "Я за традиционные роли."],
-    "block6": ["В выходные я предпочитаю активный отдых.", "Мне нравится проводить время в шумных компаниях.", "Я люблю творческие занятия.", "Я регулярно занимаюсь спортом.", "Я предпочитаю читать книги и смотреть документалки.", "Идеальный вечер — дома с партнером за фильмом."]
-}
+def is_profile_created(user_id):
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute("SELECT name FROM users WHERE user_id = %s", (user_id,))
+    user = cur.fetchone()
+    release_conn(conn)
+    return user is not None
+
+# Проверка, пройден ли конкретный блок
+def is_block_passed(user_id, block):
+    conn = get_conn()
+    cur = conn.cursor()
+    # Берем первый вопрос из блока, если он заполнен - блок пройден
+    cur.execute(f"SELECT b{block}q1 FROM users WHERE user_id = %s", (user_id,))
+    row = cur.fetchone()
+    release_conn(conn)
+    return row is not None and row[0] is not None
+
+def is_all_tests_passed(user_id):
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute("SELECT b1q1, b2q1, b3q1, b4q1, b5q1, b6q1 FROM users WHERE user_id = %s", (user_id,))
+    row = cur.fetchone()
+    release_conn(conn)
+    if not row:
+        return False
+    return all(val is not None for val in row)
 
 # --- УМНЫЙ АЛГОРИТМ ---
 def find_best_match(user_id):
@@ -112,11 +140,14 @@ class Form(StatesGroup):
         for q in range(1, len(QUESTIONS[f"block{b}"]) + 1):
             locals()[f"b{b}q{q}"] = State()
 
-# --- МЕНЮ ---
-def get_main_menu():
+# --- ГЛАВНОЕ МЕНЮ ---
+def get_main_menu(user_id):
     builder = InlineKeyboardBuilder()
     builder.button(text="📝 Заполнить анкету", callback_data="menu_anketa")
-    builder.button(text="🧠 Пройти тесты", callback_data="menu_tests")
+    
+    if not is_all_tests_passed(user_id):
+        builder.button(text="🧠 Пройти тесты", callback_data="menu_tests")
+        
     builder.button(text="🔍 Найти пару", callback_data="menu_find")
     builder.button(text="👤 Мой профиль", callback_data="menu_profile")
     builder.adjust(1)
@@ -125,24 +156,23 @@ def get_main_menu():
 @dp.message(Command("start"))
 async def cmd_start(message: types.Message, state: FSMContext):
     await state.clear()
-    welcome_text = (
-        f"Приветствую, {message.from_user.first_name}! 🌹\n"
-        "Я — Афродита, богиня любви.\n\n"
-        "Я не ищу тебе «кого-нибудь». Я ищу того самого человека, с которым твои душа и разум зазвучат в унисон.\n\n"
-        "🔮 Поиск требует времени. Возможно, твой человек ещё не зарегистрирован, но он уже на пути к тебе. Чтобы я начала поиски, заполни анкету и пройди тесты. Отвечай честно — я не терплю фальши.\n\n"
-        "Выбери действие в меню ниже:"
-    )
-    await message.answer(welcome_text, reply_markup=get_main_menu())
+    
+    if is_all_tests_passed(message.from_user.id):
+        welcome_text = (
+            f"С возвращением, {message.from_user.first_name}! 🌹\n"
+            "Я уже знаю о твоих тайнах, темпераменте и желаниях. Мы можем искать твою судьбу."
+        )
+    else:
+        welcome_text = (
+            f"Приветствую, {message.from_user.first_name}! 🌹\n"
+            "Я — Афродита, богиня любви.\n\n"
+            "Я не ищу тебе «кого-нибудь». Я ищу того самого человека, с которым твои душа и разум зазвучат в унисон.\n\n"
+            "🔮 Поиск требует времени. Возможно, твой человек ещё не зарегистрирован, но он уже на пути к тебе. Чтобы я начала поиски, заполни анкету и пройди тесты. Отвечай честно — я не терплю фальши."
+        )
+        
+    await message.answer(welcome_text, reply_markup=get_main_menu(message.from_user.id))
 
-def is_profile_created(user_id):
-    conn = get_conn()
-    cur = conn.cursor()
-    cur.execute("SELECT name FROM users WHERE user_id = %s", (user_id,))
-    user = cur.fetchone()
-    release_conn(conn)
-    return user is not None
-
-# --- АНКЕТА (С ПРОВЕРКОЙ 18+) ---
+# --- АНКЕТА ---
 @dp.callback_query(F.data == "menu_anketa")
 async def menu_anketa(callback: types.CallbackQuery, state: FSMContext):
     await callback.message.answer("Как тебя зовут?")
@@ -152,7 +182,7 @@ async def menu_anketa(callback: types.CallbackQuery, state: FSMContext):
 @dp.message(Form.name)
 async def process_name(message: types.Message, state: FSMContext):
     await state.update_data(name=message.text)
-    await message.answer("Сколько тебе лет? (Только для 18+)")
+    await message.answer("Сколько тебе лет?")
     await state.set_state(Form.age)
 
 @dp.message(Form.age)
@@ -160,7 +190,7 @@ async def process_age(message: types.Message, state: FSMContext):
     try:
         age = int(message.text)
         if age < 18:
-            await message.answer("Прости, смертный, но я ищу пару только для совершеннолетних (18+). 🌹 Приходи, когда повзрослеешь.")
+            await message.answer("Твое сердце еще слишком юно для этого бота. 🌹 Приходи, когда повзрослеешь (18+).")
             await state.clear()
             return
     except ValueError:
@@ -210,31 +240,65 @@ async def process_photo(message: types.Message, state: FSMContext):
     conn.commit()
     release_conn(conn)
     
-    await message.answer("Анкета с фото сохранена! Теперь можешь пройти тесты.", reply_markup=get_main_menu())
+    await message.answer("Анкета с фото сохранена! Теперь можешь пройти тесты.", reply_markup=get_main_menu(message.from_user.id))
     await state.clear()
 
-# --- ТЕСТЫ (С ПРОВЕРКОЙ АНКЕТЫ) ---
+# --- УМНОЕ МЕНЮ ТЕСТОВ ---
 @dp.callback_query(F.data == "menu_tests")
 async def menu_tests(callback: types.CallbackQuery, state: FSMContext):
     if not is_profile_created(callback.from_user.id):
-        await callback.message.answer("Сначала покажи мне себя, смертный. 🌹 Заполни анкету (кнопка «📝 Заполнить анкету»), и тогда я открою тебе тайны тестов!", reply_markup=get_main_menu())
+        await callback.message.answer("Сначала покажи мне себя, смертный. 🌹 Заполни анкету (кнопка «📝 Заполнить анкету»), и тогда я открою тебе тайны тестов!", reply_markup=get_main_menu(callback.from_user.id))
         await callback.answer()
         return
 
+    if is_all_tests_passed(callback.from_user.id):
+        await callback.message.answer(
+            "Я уже знаю о твоем темпераменте, сексе, любимых хобби и ценностях. 🌹\n"
+            "Тесты нельзя проходить дважды. Если хочешь изменить данные — удали анкету в профиле.", 
+            reply_markup=get_main_menu(callback.from_user.id)
+        )
+        await callback.answer()
+        return
+
+    # Собираем только те блоки, которые ЕЩЕ НЕ пройдены
     builder = InlineKeyboardBuilder()
-    builder.button(text="1. Темперамент", callback_data="start_b1")
-    builder.button(text="2. Привязанность", callback_data="start_b2")
-    builder.button(text="3. Языки любви", callback_data="start_b3")
-    builder.button(text="4. Секс и Границы", callback_data="start_b4")
-    builder.button(text="5. Ценности и Быт", callback_data="start_b5")
-    builder.button(text="6. Хобби и Досуг", callback_data="start_b6")
+    block_names = {
+        1: "1. Темперамент", 
+        2: "2. Привязанность", 
+        3: "3. Языки любви", 
+        4: "4. Секс и Границы", 
+        5: "5. Ценности и Быт", 
+        6: "6. Хобби и Досуг"
+    }
+    
+    has_available_blocks = False
+    for b in range(1, 7):
+        if not is_block_passed(callback.from_user.id, b):
+            builder.button(text=block_names[b], callback_data=f"start_b{b}")
+            has_available_blocks = True
+            
+    if not has_available_blocks:
+        # Сюда мы не должны попасть из-за проверки выше, но на всякий случай
+        await callback.answer("Все тесты уже пройдены!", show_alert=True)
+        return
+
     builder.adjust(2)
-    await callback.message.edit_text("Выбери блок тестов:", reply_markup=builder.as_markup())
+    
+    await callback.message.edit_text(
+        "Прежде чем я начну искать близкую тебе душу, ты должен рассказать мне о себе. С чего продолжим?", 
+        reply_markup=builder.as_markup()
+    )
     await callback.answer()
 
+# --- ЗАЩИТА ОТ ПОВТОРНОГО ПРОХОЖДЕНИЯ (Если нажали старую кнопку) ---
 @dp.callback_query(F.data.startswith("start_b"))
 async def start_block(callback: types.CallbackQuery, state: FSMContext):
     block_num = int(callback.data.replace("start_b", ""))
+    
+    if is_block_passed(callback.from_user.id, block_num):
+        await callback.answer("Ты уже проходил этот блок! Я всё помню. 🌹", show_alert=True)
+        return
+        
     await state.update_data(current_block=block_num, current_q=1)
     await ask_question(callback.message, block_num, 1, state)
     await callback.answer()
@@ -285,14 +349,24 @@ async def process_answer(callback: types.CallbackQuery, state: FSMContext):
         conn.commit()
         release_conn(conn)
         
-        await callback.message.answer(f"Блок {block} пройден! 🌟 Можешь пройти следующий блок или искать пару.", reply_markup=get_main_menu())
+        if is_all_tests_passed(callback.from_user.id):
+            msg = "Блок пройден! 🎉 И это был последний блок. Теперь я знаю о тебе всё! Можешь искать пару."
+        else:
+            msg = f"Блок {block} пройден! 🌟 Можешь пройти следующий блок или искать пару."
+            
+        await callback.message.answer(msg, reply_markup=get_main_menu(callback.from_user.id))
         await state.clear()
 
 # --- ПОИСК ПАРЫ ---
 @dp.callback_query(F.data == "menu_find")
 async def menu_find(callback: types.CallbackQuery, state: FSMContext):
     if not is_profile_created(callback.from_user.id):
-        await callback.message.answer("Сначала покажи мне себя, смертный. 🌹 Заполни анкету, и я начну искать твою судьбу.", reply_markup=get_main_menu())
+        await callback.message.answer("Сначала покажи мне себя, смертный. 🌹 Заполни анкету, и я начну искать твою судьбу.", reply_markup=get_main_menu(callback.from_user.id))
+        await callback.answer()
+        return
+
+    if not is_all_tests_passed(callback.from_user.id):
+        await callback.message.answer("Ты не прошел все тесты! 🌹 Я не могу искать пару, пока не узнаю тебя полностью. Пройди оставшиеся блоки в разделе «🧠 Пройти тесты»!", reply_markup=get_main_menu(callback.from_user.id))
         await callback.answer()
         return
 
@@ -301,8 +375,8 @@ async def menu_find(callback: types.CallbackQuery, state: FSMContext):
     if not match:
         await callback.message.answer(
             "Я просмотрела смертных, но пока не вижу достойного тебя. 🏛️\n\n"
-            "Не спеши. Настоящая любовь не терпит суеты. Возможно, твоя половинка еще не заполнила анкету. Загляни позже или пройди оставшиеся тесты, чтобы я могла узнать тебя глубже.", 
-            reply_markup=get_main_menu()
+            "Не спеши. Настоящая любовь не терпит суеты. Возможно, твоя половинка еще не заполнила анкету. Загляни позже.", 
+            reply_markup=get_main_menu(callback.from_user.id)
         )
     else:
         conn = get_conn()
@@ -318,16 +392,16 @@ async def menu_find(callback: types.CallbackQuery, state: FSMContext):
                 f"Ваша совместимость: {match['score']:.0f}%")
         
         if photo and photo[0]:
-            await callback.message.answer_photo(photo=photo[0], caption=text, reply_markup=get_main_menu())
+            await callback.message.answer_photo(photo=photo[0], caption=text, reply_markup=get_main_menu(callback.from_user.id))
         else:
-            await callback.message.answer(text, reply_markup=get_main_menu())
+            await callback.message.answer(text, reply_markup=get_main_menu(callback.from_user.id))
     await callback.answer()
 
 # --- МОЙ ПРОФИЛЬ ---
 @dp.callback_query(F.data == "menu_profile")
 async def menu_profile(callback: types.CallbackQuery, state: FSMContext):
     if not is_profile_created(callback.from_user.id):
-        await callback.message.answer("У тебя пока нет профиля. Нажми «📝 Заполнить анкету», чтобы создать его!", reply_markup=get_main_menu())
+        await callback.message.answer("У тебя пока нет профиля. Нажми «📝 Заполнить анкету», чтобы создать его!", reply_markup=get_main_menu(callback.from_user.id))
         await callback.answer()
         return
 
@@ -338,13 +412,30 @@ async def menu_profile(callback: types.CallbackQuery, state: FSMContext):
     release_conn(conn)
     
     text = f"Твой профиль:\nИмя: {user[0]}\nВозраст: {user[1]}\nГород: {user[2]}"
+    
+    builder = InlineKeyboardBuilder()
+    builder.button(text="🗑 Удалить анкету", callback_data="delete_profile")
+    builder.adjust(1)
+    
     if user[3]:
-        await callback.message.answer_photo(photo=user[3], caption=text, reply_markup=get_main_menu())
+        await callback.message.answer_photo(photo=user[3], caption=text, reply_markup=builder.as_markup())
     else:
-        await callback.message.answer(text, reply_markup=get_main_menu())
+        await callback.message.answer(text, reply_markup=builder.as_markup())
     await callback.answer()
 
-# --- ВЕБ-СЕРВЕР ДЛЯ RENDER (чтобы не засыпал) ---
+# --- УДАЛЕНИЕ ПРОФИЛЯ ---
+@dp.callback_query(F.data == "delete_profile")
+async def delete_profile(callback: types.CallbackQuery, state: FSMContext):
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute("DELETE FROM users WHERE user_id = %s", (callback.from_user.id,))
+    conn.commit()
+    release_conn(conn)
+    
+    await callback.message.answer("Твоя анкета и все ответы удалены. 🌹 Ты можешь создать новую в любой момент.", reply_markup=get_main_menu(callback.from_user.id))
+    await callback.answer()
+
+# --- ВЕБ-СЕРВЕР ---
 async def handle(request):
     return web.Response(text="Афродита жива и работает!")
 
@@ -367,3 +458,4 @@ if __name__ == "__main__":
         asyncio.run(main())
     except KeyboardInterrupt:
         print("Афродита уснула...")
+    
