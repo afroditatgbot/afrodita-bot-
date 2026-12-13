@@ -20,9 +20,20 @@ logging.basicConfig(level=logging.INFO)
 bot = Bot(token=TOKEN)
 dp = Dispatcher()
 
-# --- ВОПРОСЫ ---
+# --- ВОПРОСЫ (Обновленный Блок 1) ---
 QUESTIONS = {
-    "block1": ["Я легко завожу новые знакомства.", "Мне часто тревожно, и я накручиваю себя по пустякам.", "Я предпочитаю спонтанность и риск.", "Я быстро обижаюсь на критику.", "Мне сложно долго быть в одиночестве.", "Я принимаю решения логикой, а не эмоциями."],
+    "block1": [
+        "Я легко завожу новые знакомства и чувствую себя комфортно в шумных компаниях.",
+        "Мне сложно долго находиться в одиночестве, мне нужны люди вокруг.",
+        "Я предпочитаю работать в команде, а не в одиночку.",
+        "Я первым иду на контакт с незнакомыми людьми.",
+        "Я часто чувствую тревогу или беспокойство без явной причины.",
+        "Меня легко вывести из себя.",
+        "Я часто переживаю о том, что случится в будущем.",
+        "Мне трудно расслабиться, даже когда я знаю, что все дела сделаны.",
+        "Я предпочитаю спонтанность и риск, а не четкий план на каждый день.",
+        "Я быстро меняю свое мнение под влиянием эмоций."
+    ],
     "block2": ["Если партнер не отвечает, я паникую.", "Мне становится тесно, если партнер рядом 24/7.", "Я боюсь, что меня разлюбят.", "В конфликтах я ухожу в себя.", "Я легко прошу прощения и обсуждаю проблемы.", "Мне важно, чтобы партнер постоянно доказывал любовь."],
     "block3": ["Мне важнее объятия, чем слова поддержки.", "Любовь — это помощь в быту.", "Лучший подарок — время наедине.", "Я чувствую любовь через подарки.", "Без слов «я тебя люблю» отношения теряют смысл.", "Важно одинаковое понимание романтики."],
     "block4": ["Я почти всегда готов(а) к сексу, даже спонтанно.", "Мне комфортно, если секс 2-3 раза в неделю.", "Без секса неделю я чувствую дискомфорт.", "Я открыт(а) к экспериментам.", "Я предпочитаю классический секс.", "Мне интересен опыт с третьим человеком.", "Нормально, если партнер смотрит порно без меня.", "Я готов(а) обсуждать сексуальные фантазии."],
@@ -49,7 +60,7 @@ def init_db():
         CREATE TABLE IF NOT EXISTS users (
             user_id BIGINT PRIMARY KEY,
             name TEXT, age TEXT, city TEXT, gender TEXT, orientation TEXT, photo_id TEXT,
-            b1q1 TEXT, b1q2 TEXT, b1q3 TEXT, b1q4 TEXT, b1q5 TEXT, b1q6 TEXT,
+            b1q1 TEXT, b1q2 TEXT, b1q3 TEXT, b1q4 TEXT, b1q5 TEXT, b1q6 TEXT, b1q7 TEXT, b1q8 TEXT, b1q9 TEXT, b1q10 TEXT,
             b2q1 TEXT, b2q2 TEXT, b2q3 TEXT, b2q4 TEXT, b2q5 TEXT, b2q6 TEXT,
             b3q1 TEXT, b3q2 TEXT, b3q3 TEXT, b3q4 TEXT, b3q5 TEXT, b3q6 TEXT,
             b4q1 TEXT, b4q2 TEXT, b4q3 TEXT, b4q4 TEXT, b4q5 TEXT, b4q6 TEXT, b4q7 TEXT, b4q8 TEXT,
@@ -95,45 +106,62 @@ def is_all_tests_passed(user_id):
         return False
     return all(val is not None for val in row)
 
-# --- УМНЫЙ АЛГОРИТМ ---
+# --- УМНЫЙ АЛГОРИТМ (Темперамент) ---
+def calculate_compatibility(ans1, ans2):
+    scale = {"yes": 5, "rather_yes": 4, "neutral": 3, "rather_no": 2, "no": 1}
+    try:
+        v1 = scale[ans1]
+        v2 = scale[ans2]
+    except KeyError:
+        return 0
+    
+    diff = abs(v1 - v2)
+    if diff == 0: return 20  # Оба одинаковые - плохо (или шумно, или скучно)
+    elif diff == 1: return 60
+    elif diff >= 2: return 100 # Отличный контраст
+    return 0
+
 def find_best_match(user_id):
     conn = get_conn()
     cur = conn.cursor()
-    cur.execute("SELECT gender, orientation, b1q1, b2q1, b3q1, b4q1, b5q1, b6q1 FROM users WHERE user_id = %s", (user_id,))
+    cur.execute("SELECT b1q1, b1q2, b1q3, b1q4, b1q5, b1q6, b1q7, b1q8, b1q9, b1q10 FROM users WHERE user_id = %s", (user_id,))
     me = cur.fetchone()
-    if not me or me[2] is None:
+    if not me or me[0] is None:
         release_conn(conn)
         return None
     
-    my_gender, my_orient = me[0], me[1]
-    my_answers = me[2:]
-    
-    cur.execute("SELECT user_id, name, age, city, gender, orientation, b1q1, b2q1, b3q1, b4q1, b5q1, b6q1 FROM users WHERE user_id != %s AND b1q1 IS NOT NULL", (user_id,))
+    cur.execute("SELECT user_id, name, age, city, b1q1, b1q2, b1q3, b1q4, b1q5, b1q6, b1q7, b1q8, b1q9, b1q10 FROM users WHERE user_id != %s AND b1q1 IS NOT NULL", (user_id,))
     others = cur.fetchall()
     
     best_match = None
     best_score = 0
     
     for other in others:
-        o_gender, o_orient = other[4], other[5]
-        if not is_compatible_orientation(my_gender, my_orient, o_gender, o_orient):
-            continue
+        total_score = 0
+        # Вопросы 1-4 (Экстраверсия) - ищем контраст
+        for i in range(4):
+            total_score += calculate_compatibility(me[i], other[4+i])
             
-        o_answers = other[6:]
-        matches = sum(1 for a, b in zip(my_answers, o_answers) if a == b)
-        score = (matches / 6) * 100
+        # Вопросы 5-8 (Нейротизм) - ищем контраст (спокойный+тревожный=хорошо, оба тревожные=плохо)
+        # Тут логика чуть другая, но для простоты используем ту же функцию контраста
+        for i in range(4, 8):
+            total_score += calculate_compatibility(me[i], other[4+i])
+            
+        # Вопросы 9-10 (Открытость) - ищем сходство (оба рисковые=хорошо)
+        for i in range(8, 10):
+            if me[i] == other[4+i]:
+                total_score += 100
+            else:
+                total_score += 30 # Штраф за разницу
+                
+        avg_score = total_score / 10
         
-        if score > best_score:
-            best_score = score
-            best_match = {"user_id": other[0], "name": other[1], "age": other[2], "city": other[3], "score": score}
+        if avg_score > best_score:
+            best_score = avg_score
+            best_match = {"user_id": other[0], "name": other[1], "age": other[2], "city": other[3], "score": avg_score}
             
     release_conn(conn)
     return best_match
-
-def is_compatible_orientation(g1, o1, g2, o2):
-    if o1 == "Гетеро" and o2 == "Гетеро" and g1 == g2: return False
-    if o1 == "Гомо" and o2 == "Гомо" and g1 != g2: return False
-    return True
 
 # --- СОСТОЯНИЯ ---
 class Form(StatesGroup):
@@ -406,7 +434,6 @@ async def menu_find(callback: types.CallbackQuery, state: FSMContext):
         conn = get_conn()
         cur = conn.cursor()
         
-        # Проверяем, есть ли уже такой матч
         cur.execute("SELECT status FROM matches WHERE (user1_id = %s AND user2_id = %s) OR (user1_id = %s AND user2_id = %s)", 
                     (callback.from_user.id, match['user_id'], match['user_id'], callback.from_user.id))
         existing = cur.fetchone()
@@ -422,7 +449,6 @@ async def menu_find(callback: types.CallbackQuery, state: FSMContext):
                 release_conn(conn)
                 return
 
-        # Создаем запрос
         cur.execute("INSERT INTO matches (user1_id, user2_id, status) VALUES (%s, %s, 'pending')", 
                     (callback.from_user.id, match['user_id']))
         conn.commit()
@@ -452,7 +478,6 @@ async def accept_match(callback: types.CallbackQuery, state: FSMContext):
     conn = get_conn()
     cur = conn.cursor()
     
-    # Получаем текущий статус
     cur.execute("SELECT user1_id, user2_id, status FROM matches WHERE (user1_id = %s AND user2_id = %s) OR (user1_id = %s AND user2_id = %s)", 
                 (user_id, target_id, target_id, user_id))
     match_row = cur.fetchone()
@@ -469,7 +494,6 @@ async def accept_match(callback: types.CallbackQuery, state: FSMContext):
         release_conn(conn)
         return
 
-    # Если я первый, кто согласился
     if (u1 == user_id and status == 'pending') or (u2 == user_id and status == 'pending'):
         new_status = 'user1_yes' if u1 == user_id else 'user2_yes'
         cur.execute("UPDATE matches SET status = %s WHERE (user1_id = %s AND user2_id = %s) OR (user1_id = %s AND user2_id = %s)", 
@@ -477,7 +501,6 @@ async def accept_match(callback: types.CallbackQuery, state: FSMContext):
         conn.commit()
         release_conn(conn)
         
-        # Отправляем запрос второму
         builder = InlineKeyboardBuilder()
         builder.button(text="❤️ Да, интересно", callback_data=f"accept_match_{user_id}")
         builder.button(text="❌ Нет, в меню", callback_data="back_to_menu")
@@ -489,14 +512,12 @@ async def accept_match(callback: types.CallbackQuery, state: FSMContext):
         
         await callback.message.edit_text("Отлично! Я отправила ему запрос. Ждем ответа.", reply_markup=get_main_menu(user_id))
         
-    # Если я второй, кто согласился (второй нажал на кнопку)
     elif (u1 == user_id and status == 'user2_yes') or (u2 == user_id and status == 'user1_yes'):
         cur.execute("UPDATE matches SET status = 'both_yes' WHERE (user1_id = %s AND user2_id = %s) OR (user1_id = %s AND user2_id = %s)", 
                     (user_id, target_id, target_id, user_id))
         conn.commit()
         release_conn(conn)
         
-        # Показываем контакты обоим
         cur.execute("SELECT name, age, city, photo_id FROM users WHERE user_id = %s", (target_id,))
         user = cur.fetchone()
         
@@ -516,7 +537,6 @@ async def accept_match(callback: types.CallbackQuery, state: FSMContext):
         else:
             await callback.message.answer(text, reply_markup=builder.as_markup())
             
-        # Второму тоже отправляем контакты первого
         cur.execute("SELECT name, age, city, photo_id FROM users WHERE user_id = %s", (user_id,))
         user1 = cur.fetchone()
         
@@ -537,7 +557,6 @@ async def accept_match(callback: types.CallbackQuery, state: FSMContext):
             await bot.send_message(chat_id=target_id, text=text1, reply_markup=builder1.as_markup())
             
     else:
-        # Если статус уже был both_yes, но кто-то нажал снова
         await callback.message.answer("Вы уже согласились! Проверьте чат.")
         release_conn(conn)
 
