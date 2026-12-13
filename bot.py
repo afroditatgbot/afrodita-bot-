@@ -11,8 +11,8 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from aiohttp import web
 
 # ==========================================
-TOKEN = "9052563800:AAHCEU7SH2BOXreMarnWyky98UG6Cyj12Xc"
-DATABASE_URL = "postgresql://neondb_owner:npg_jwDPFV4dWGR3@ep-lingering-smoke-bek0qffa-pooler.c-9.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require"
+TOKEN = "СЮДА_ВСТАВЬ_ТОКЕН"
+DATABASE_URL = "СЮДА_ВСТАВЬ_СТРОКУ_ИЗ_NEON"
 ADMIN_ID = 8875219736  # Твой ID
 # ==========================================
 
@@ -20,7 +20,7 @@ logging.basicConfig(level=logging.INFO)
 bot = Bot(token=TOKEN)
 dp = Dispatcher()
 
-# --- ВОПРОСЫ ---
+# --- ВОПРОСЫ (54 штуки) ---
 QUESTIONS = {
     "block1": [
         "Я легко завожу новые знакомства и чувствую себя комфортно в шумных компаниях.",
@@ -259,27 +259,24 @@ def find_best_match(user_id):
     release_conn(conn)
     return best_match
 
-# --- ФОНОВАЯ ПРОВЕРКА (СРАЗУ ПОСЛЕ ТЕСТА) ---
 async def check_and_notify_match(user_id):
     match = find_best_match(user_id)
     if not match:
-        return # Нет пары - выходим
+        return
     
     conn = get_conn()
     cur = conn.cursor()
     
-    # Проверяем, нет ли уже запроса
     cur.execute("SELECT status FROM matches WHERE (user1_id = %s AND user2_id = %s) OR (user1_id = %s AND user2_id = %s)", (user_id, match['user_id'], match['user_id'], user_id))
     existing = cur.fetchone()
     if existing:
         release_conn(conn)
-        return # Уже есть запрос
+        return
         
     cur.execute("INSERT INTO matches (user1_id, user2_id, status) VALUES (%s, %s, 'pending')", (user_id, match['user_id']))
     conn.commit()
     release_conn(conn)
     
-    # Отправляем уведомление ПЕРВОМУ пользователю
     text = (f"Я нашла для тебя человека! 🌹\n\n"
             f"Имя: {match['name']}\n"
             f"Возраст: {match['age']}\n"
@@ -297,7 +294,6 @@ async def check_and_notify_match(user_id):
     except Exception as e:
         print(f"Ошибка отправки уведомления: {e}")
 
-    # Уведомляем админа
     await bot.send_message(ADMIN_ID, f"💞 **Новое совпадение!**\nПользователь {user_id} нашел пару {match['user_id']} с совместимостью {match['score']:.0f}%", parse_mode="Markdown")
 
 
@@ -338,7 +334,7 @@ async def cmd_start(message: types.Message, state: FSMContext):
         )
     await message.answer(welcome_text, reply_markup=get_main_menu(message.from_user.id))
 
-# --- АДМИН-ПАНЕЛЬ (СПИСОК АНКЕТ) ---
+# --- АДМИН-ПАНЕЛЬ ---
 @dp.message(Command("peoplecheck"))
 async def cmd_peoplecheck(message: types.Message):
     if message.from_user.id != ADMIN_ID:
@@ -357,16 +353,66 @@ async def cmd_peoplecheck(message: types.Message):
 
     text = f"Анкета:\nИмя: {user[1]}\nВозраст: {user[2]}\nГород: {user[3]}"
     builder = InlineKeyboardBuilder()
+    builder.button(text="📊 Посмотреть ответы", callback_data=f"admin_view_{user[0]}")
     builder.button(text="❤️ Написать", url=f"tg://user?id={user[0]}")
     builder.button(text="🗑 Удалить", callback_data=f"admin_del_{user[0]}")
     builder.button(text="➡️ Далее", callback_data=f"next_user_{user[0]}")
     builder.button(text="⬅️ В меню", callback_data="back_to_menu")
-    builder.adjust(1, 2, 1) 
+    builder.adjust(1, 1, 2, 1)
     
     if user[4]:
         await message.answer_photo(photo=user[4], caption=text, reply_markup=builder.as_markup())
     else:
         await message.answer(text, reply_markup=builder.as_markup())
+
+@dp.callback_query(F.data.startswith("admin_view_"))
+async def admin_view_answers(callback: types.CallbackQuery):
+    if callback.from_user.id != ADMIN_ID:
+        await callback.answer("Нет прав.", show_alert=True)
+        return
+
+    target_id = int(callback.data.replace("admin_view_", ""))
+    conn = get_conn()
+    cur = conn.cursor()
+    
+    cols = []
+    for b in range(1, 7):
+        for q in range(1, len(QUESTIONS[f"block{b}"]) + 1):
+            cols.append(f"b{b}q{q}")
+    cols_str = ", ".join(cols)
+    
+    cur.execute(f"SELECT {cols_str} FROM users WHERE user_id = %s", (target_id,))
+    row = cur.fetchone()
+    release_conn(conn)
+    
+    if not row:
+        await callback.answer("Ошибка.", show_alert=True)
+        return
+
+    # Расшифровка ответов в текст
+    scale_text = {"yes": "Согл", "rather_yes": "Скор.да", "neutral": "Нейтр", "rather_no": "Скор.нет", "no": "Нет"}
+    
+    text = f"📝 **Ответы пользователя {target_id}:**\n\n"
+    
+    idx = 0
+    for b in range(1, 7):
+        text += f"**Блок {b}:**\n"
+        for q in range(len(QUESTIONS[f"block{b}"])):
+            ans = row[idx]
+            ans_text = scale_text.get(ans, "—")
+            text += f"{q+1}. {ans_text} | "
+            if (q+1) % 4 == 0: text += "\n" # Перенос строки каждые 4 ответа
+        text += "\n\n"
+        idx += len(QUESTIONS[f"block{b}"])
+
+    # Отправляем частями, если текст слишком длинный
+    if len(text) > 4000:
+        for i in range(0, len(text), 4000):
+            await callback.message.answer(text[i:i+4000], parse_mode="Markdown")
+    else:
+        await callback.message.answer(text, parse_mode="Markdown")
+    
+    await callback.answer()
 
 @dp.callback_query(F.data.startswith("next_user_"))
 async def next_user(callback: types.CallbackQuery):
@@ -388,11 +434,12 @@ async def next_user(callback: types.CallbackQuery):
 
     text = f"Анкета:\nИмя: {user[1]}\nВозраст: {user[2]}\nГород: {user[3]}"
     builder = InlineKeyboardBuilder()
+    builder.button(text="📊 Посмотреть ответы", callback_data=f"admin_view_{user[0]}")
     builder.button(text="❤️ Написать", url=f"tg://user?id={user[0]}")
     builder.button(text="🗑 Удалить", callback_data=f"admin_del_{user[0]}")
     builder.button(text="➡️ Далее", callback_data=f"next_user_{user[0]}")
     builder.button(text="⬅️ В меню", callback_data="back_to_menu")
-    builder.adjust(1, 2, 1)
+    builder.adjust(1, 1, 2, 1)
     
     if user[4]:
         await callback.message.answer_photo(photo=user[4], caption=text, reply_markup=builder.as_markup())
@@ -500,10 +547,7 @@ async def process_photo(message: types.Message, state: FSMContext):
     release_conn(conn)
     
     await message.answer("Анкета с фото сохранена! Теперь можешь пройти тесты.", reply_markup=get_main_menu(message.from_user.id))
-    
-    # Уведомление админу
     await bot.send_message(ADMIN_ID, f"👤 **Новая анкета!**\nИмя: {data['name']}\nВозраст: {data['age']}\nГород: {data['city']}")
-    
     await state.clear()
 
 # --- ТЕСТЫ ---
@@ -584,11 +628,10 @@ async def process_answer(callback: types.CallbackQuery, state: FSMContext):
         if is_all_tests_passed(callback.from_user.id):
             msg = "Блок пройден! 🎉 Это был последний блок. Теперь я знаю о тебе всё! Ищу пару..."
             await callback.message.answer(msg)
-            # Автоматический поиск
             await check_and_notify_match(callback.from_user.id)
             await bot.send_message(ADMIN_ID, f"✅ **{callback.from_user.first_name}** прошел все тесты.")
         else:
-            msg = f"Блок {block} пройден! 🌟 Можешь пройти следующий блок."
+            msg = f"Блок {block} пройден! 🌟 Можешь пройти следующий блок или искать пару."
             await callback.message.answer(msg, reply_markup=get_main_menu(callback.from_user.id))
         await state.clear()
 
