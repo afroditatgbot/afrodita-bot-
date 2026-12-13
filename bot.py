@@ -45,6 +45,7 @@ def init_db():
     
     conn = get_conn()
     cur = conn.cursor()
+    # Таблица пользователей
     cur.execute('''
         CREATE TABLE IF NOT EXISTS users (
             user_id BIGINT PRIMARY KEY,
@@ -55,6 +56,16 @@ def init_db():
             b4q1 TEXT, b4q2 TEXT, b4q3 TEXT, b4q4 TEXT, b4q5 TEXT, b4q6 TEXT, b4q7 TEXT, b4q8 TEXT,
             b5q1 TEXT, b5q2 TEXT, b5q3 TEXT, b5q4 TEXT, b5q5 TEXT, b5q6 TEXT,
             b6q1 TEXT, b6q2 TEXT, b6q3 TEXT, b6q4 TEXT, b6q5 TEXT, b6q6 TEXT
+        )
+    ''')
+    # Таблица для пар (взаимных лайков)
+    cur.execute('''
+        CREATE TABLE IF NOT EXISTS matches (
+            id SERIAL PRIMARY KEY,
+            user1_id BIGINT,
+            user2_id BIGINT,
+            status TEXT DEFAULT 'pending',
+            UNIQUE(user1_id, user2_id)
         )
     ''')
     conn.commit()
@@ -182,11 +193,8 @@ async def cmd_info(message: types.Message):
     cur.execute("SELECT COUNT(*) FROM users WHERE b1q1 IS NOT NULL")
     tested_users = cur.fetchone()[0]
     
-    cur.execute("SELECT COUNT(*) FROM users WHERE gender = 'gender_male'")
-    males = cur.fetchone()[0]
-    
-    cur.execute("SELECT COUNT(*) FROM users WHERE gender = 'gender_female'")
-    females = cur.fetchone()[0]
+    cur.execute("SELECT COUNT(*) FROM matches")
+    total_matches = cur.fetchone()[0]
     
     release_conn(conn)
     
@@ -194,8 +202,7 @@ async def cmd_info(message: types.Message):
         "📊 **Статистика Афродиты:**\n\n"
         f"👥 Всего анкет: {total_users}\n"
         f"✅ Прошли все тесты: {tested_users}\n"
-        f"♂ Мужчин: {males}\n"
-        f"♀ Женщин: {females}"
+        f"💞 Взаимных симпатий: {total_matches}"
     )
     await message.answer(text, parse_mode="Markdown")
 
@@ -376,7 +383,7 @@ async def process_answer(callback: types.CallbackQuery, state: FSMContext):
         await callback.message.answer(msg, reply_markup=get_main_menu(callback.from_user.id))
         await state.clear()
 
-# --- ПОИСК ПАРЫ (С кнопками) ---
+# --- ПОИСК ПАРЫ (С Взаимным согласием) ---
 @dp.callback_query(F.data == "menu_find")
 async def menu_find(callback: types.CallbackQuery, state: FSMContext):
     if not is_profile_created(callback.from_user.id):
@@ -398,28 +405,99 @@ async def menu_find(callback: types.CallbackQuery, state: FSMContext):
             reply_markup=get_main_menu(callback.from_user.id)
         )
     else:
+        # Сохраняем пару в базу (пока как "pending")
         conn = get_conn()
         cur = conn.cursor()
-        cur.execute("SELECT photo_id FROM users WHERE user_id = %s", (match['user_id'],))
-        photo = cur.fetchone()
-        release_conn(conn)
+        # Проверяем, нет ли уже такого запроса
+        cur.execute("SELECT status FROM matches WHERE (user1_id = %s AND user2_id = %s) OR (user1_id = %s AND user2_id = %s)", 
+                    (callback.from_user.id, match['user_id'], match['user_id'], callback.from_user.id))
+        existing = cur.fetchone()
         
+        if existing:
+            status = existing[0]
+            if status == 'accepted':
+                await callback.message.answer("Вы уже нашли друг друга! Можете писать.")
+                release_conn(conn)
+                return
+            elif status == 'pending':
+                await callback.message.answer("Запрос уже отправлен. Ждем ответа от второго человека.")
+                release_conn(conn)
+                return
+
+        cur.execute("INSERT INTO matches (user1_id, user2_id, status) VALUES (%s, %s, 'pending')", 
+                    (callback.from_user.id, match['user_id']))
+        conn.commit()
+        release_conn(conn)
+
         text = (f"Я нашла для тебя человека! 🌹\n\n"
                 f"Имя: {match['name']}\n"
                 f"Возраст: {match['age']}\n"
                 f"Город: {match['city']}\n\n"
-                f"Ваша совместимость: {match['score']:.0f}%")
+                f"Ваша совместимость: {match['score']:.0f}%\n\n"
+                f"Хочешь посмотреть, кто это? Если да, я спрошу у него тоже.")
         
-        # Создаем кнопки для карточки
         builder = InlineKeyboardBuilder()
-        builder.button(text="❤️ Написать", url=f"tg://user?id={match['user_id']}")
-        builder.button(text="⬅️ В меню", callback_data="back_to_menu")
+        builder.button(text="❤️ Да, интересно", callback_data=f"accept_match_{match['user_id']}")
+        builder.button(text="❌ Нет, в меню", callback_data="back_to_menu")
         builder.adjust(1)
         
-        if photo and photo[0]:
-            await callback.message.answer_photo(photo=photo[0], caption=text, reply_markup=builder.as_markup())
+        await callback.message.answer(text, reply_markup=builder.as_markup())
+    await callback.answer()
+
+# --- ОБРАБОТКА СОГЛАСИЯ ---
+@dp.callback_query(F.data.startswith("accept_match_"))
+async def accept_match(callback: types.CallbackQuery, state: FSMContext):
+    target_id = int(callback.data.replace("accept_match_", ""))
+    user_id = callback.from_user.id
+    
+    conn = get_conn()
+    cur = conn.cursor()
+    
+    # Обновляем статус нашего согласия
+    cur.execute("UPDATE matches SET status = 'user1_yes' WHERE (user1_id = %s AND user2_id = %s) OR (user1_id = %s AND user2_id = %s)", 
+                (user_id, target_id, target_id, user_id))
+    
+    # Проверяем, дал ли согласие второй
+    cur.execute("SELECT status FROM matches WHERE (user1_id = %s AND user2_id = %s) OR (user1_id = %s AND user2_id = %s)", 
+                (user_id, target_id, target_id, user_id))
+    status = cur.fetchone()[0]
+    
+    if status == 'user1_yes' or status == 'user2_yes':
+        # Второй еще не ответил, отправляем ему запрос
+        builder = InlineKeyboardBuilder()
+        builder.button(text="❤️ Да, интересно", callback_data=f"accept_match_{user_id}")
+        builder.button(text="❌ Нет, в меню", callback_data="back_to_menu")
+        
+        await bot.send_message(target_id, 
+            "У меня для тебя новость! 🌹 Я нашла человека, который очень подходит тебе по совместимости.\n"
+            "Хочешь посмотреть, кто это?", 
+            reply_markup=builder.as_markup())
+        
+        await callback.message.edit_text("Отлично! Я отправила ему запрос. Ждем ответа.", reply_markup=get_main_menu(user_id))
+        
+    elif status == 'both_yes':
+        # Оба согласились, показываем контакты!
+        cur.execute("SELECT name, age, city, photo_id FROM users WHERE user_id = %s", (target_id,))
+        user = cur.fetchone()
+        
+        text = (f"УРА! Вы оба согласились! 🎉\n\n"
+                f"Знакомься:\n"
+                f"Имя: {user[0]}\n"
+                f"Возраст: {user[1]}\n"
+                f"Город: {user[2]}\n\n"
+                f"Чтобы связаться, нажми на кнопку ниже.")
+        
+        builder = InlineKeyboardBuilder()
+        builder.button(text="❤️ Написать", url=f"tg://user?id={target_id}")
+        builder.adjust(1)
+        
+        if user[3]:
+            await callback.message.answer_photo(photo=user[3], caption=text, reply_markup=builder.as_markup())
         else:
             await callback.message.answer(text, reply_markup=builder.as_markup())
+        
+    conn.commit()
+    release_conn(conn)
     await callback.answer()
 
 # --- МОЙ ПРОФИЛЬ ---
