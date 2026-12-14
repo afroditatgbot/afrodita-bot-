@@ -16,6 +16,7 @@ TOKEN = os.environ["TOKEN"]
 DATABASE_URL = os.environ["DATABASE_URL"]
 ADMIN_ID = int(os.environ["ADMIN_ID"])
 MATCH_THRESHOLD = float(os.getenv("MATCH_THRESHOLD", "78"))
+CHANNEL_LINK = "https://t.me/afrofita_bot_news"
 # ==========================================
 
 logging.basicConfig(level=logging.INFO)
@@ -153,8 +154,7 @@ def init_db():
             """)
         conn.commit()
     except Exception as e:
-        if conn:
-            conn.rollback()
+        if conn: conn.rollback()
         logging.error(f"Ошибка инициализации таблиц: {e}")
         raise
     finally:
@@ -199,15 +199,13 @@ def is_all_tests_passed(user_id):
                 FROM users WHERE user_id = %s
             """, (user_id,))
             row = cur.fetchone()
-        if not row:
-            return False
+        if not row: return False
         return all(val is not None for val in row)
     finally:
         release_conn(conn)
 
 def is_row_all_tests_passed(row_values):
-    if not row_values or len(row_values) < 54:
-        return False
+    if not row_values or len(row_values) < 54: return False
     key_indices = [9, 19, 27, 37, 45, 53]
     return all(row_values[i] is not None for i in key_indices)
 
@@ -216,22 +214,16 @@ def is_orientation_compatible(gender_a, orient_a, gender_b, orient_b):
         return True
 
     def attracted_to(g, o):
-        if o == "orient_bi":
-            return {"gender_male", "gender_female"}
+        if o == "orient_bi": return {"gender_male", "gender_female"}
         if o == "orient_hetero":
             return {"gender_female"} if g == "gender_male" else {"gender_male"}
-        if o == "orient_homo":
-            return {g}
+        if o == "orient_homo": return {g}
         return {"gender_male", "gender_female"}
 
     return (gender_b in attracted_to(gender_a, orient_a)) and (gender_a in attracted_to(gender_b, orient_b))
 
-# --- СОВМЕСТИМОСТЬ ПАРЫ, НЕ ПОХОЖЕСТЬ АНКЕТ ---
 SCALE = {"yes": 5, "rather_yes": 4, "neutral": 3, "rather_no": 2, "no": 1}
-BLOCK_TITLES = {
-    1: "Темперамент", 2: "Привязанность", 3: "Языки любви",
-    4: "Близость", 5: "Ценности", 6: "Досуг",
-}
+BLOCK_TITLES = {1: "Темперамент", 2: "Привязанность", 3: "Языки любви", 4: "Близость", 5: "Ценности", 6: "Досуг"}
 
 def _clamp(value):
     if value < 0: return 0.0
@@ -271,8 +263,7 @@ def score_block_temperament(a, b):
 def score_block_attachment(a, b):
     anx1, anx2 = _mean(a[0:5]), _mean(b[0:5])
     av1, av2 = _mean(a[5:10]), _mean(b[5:10])
-    if None in (anx1, anx2, av1, av2):
-        return 50.0, {"trap": False}
+    if None in (anx1, anx2, av1, av2): return 50.0, {"trap": False}
 
     def security(anx, av):
         strain = (max(0, anx - 1.6) + max(0, av - 1.6)) / 2
@@ -297,16 +288,11 @@ def score_block_love(a, b):
             continue
         hi, lo = max(v1, v2), min(v1, v2)
         if hi >= 4 and lo <= 2:
-            fits.append(-1.0)
-            misses += 1
-        elif hi >= 4 and lo >= 4:
-            fits.append(0.45)
-        elif hi <= 2 and lo <= 2:
-            fits.append(0.05)
-        elif abs(v1 - v2) <= 1:
-            fits.append(0.1)
-        else:
-            fits.append(-0.25)
+            fits.append(-1.0); misses += 1
+        elif hi >= 4 and lo >= 4: fits.append(0.45)
+        elif hi <= 2 and lo <= 2: fits.append(0.05)
+        elif abs(v1 - v2) <= 1: fits.append(0.1)
+        else: fits.append(-0.25)
     return _clamp(60 + (sum(fits) / len(fits)) * 40 - misses * 12)
 
 def score_block_intimacy(a, b):
@@ -326,15 +312,9 @@ def score_block_intimacy(a, b):
     if p1 is None or p2 is None: openness = 60.0
     else: openness = 100 - abs(p1 - p2) * 14
 
-    if _clash(a[5], b[5]):
-        third = 10.0
-        third_clash = True
-    elif a[5] is not None and b[5] is not None and abs(a[5] - b[5]) <= 1:
-        third = 82.0
-        third_clash = False
-    else:
-        third = 48.0
-        third_clash = False
+    if _clash(a[5], b[5]): third = 10.0; third_clash = True
+    elif a[5] is not None and b[5] is not None and abs(a[5] - b[5]) <= 1: third = 82.0; third_clash = False
+    else: third = 48.0; third_clash = False
 
     if _clash(a[6], b[6]): porn = 30.0
     elif a[6] is not None and b[6] is not None and abs(a[6] - b[6]) <= 1: porn = 80.0
@@ -357,8 +337,7 @@ def score_block_intimacy(a, b):
     score = desire * 0.30 + frequency * 0.14 + openness * 0.12 + third * 0.14 + porn * 0.06 + talk * 0.08 + cheating * 0.16
     flags = {"cheating": cheating_clash, "third": third_clash, "desire": False}
     if desire1 is not None and desire2 is not None and abs(desire1 - desire2) >= 2.5:
-        flags["desire"] = True
-        score = min(score, 34)
+        flags["desire"] = True; score = min(score, 34)
     if cheating_clash: score = min(score, 30)
     if third_clash: score = min(score, 42)
     return _clamp(score), flags
@@ -373,8 +352,7 @@ def _same_choice(v1, v2):
 def score_block_values(a, b):
     if None in (a[0], a[1], b[0], b[1]): budget = 50.0
     else:
-        axis1 = a[0] - a[1]
-        axis2 = b[0] - b[1]
+        axis1 = a[0] - a[1]; axis2 = b[0] - b[1]
         budget = max(0.0, 100 - abs(axis1 - axis2) * 14)
         if axis1 * axis2 < 0 and abs(axis1) >= 2 and abs(axis2) >= 2: budget = min(budget, 28)
 
@@ -418,8 +396,7 @@ def score_block_hobbies(a, b):
 
     shared = 0
     for i in (2, 3, 4, 6):
-        if a[i] is not None and b[i] is not None and a[i] >= 4 and b[i] >= 4:
-            shared += 1
+        if a[i] is not None and b[i] is not None and a[i] >= 4 and b[i] >= 4: shared += 1
     meta_high = (a[7] is not None and b[7] is not None and a[7] >= 4 and b[7] >= 4)
     if meta_high and shared == 0: lifestyle -= 16
     elif shared: lifestyle += shared * 3
@@ -494,7 +471,6 @@ def find_all_matches(user_id):
         for other in others:
             other_id, other_name, other_age, other_city, other_gender, other_orient, other_photo = other[:7]
             if other_id in excluded_ids: continue
-
             other_answers = other[7:]
             if not is_row_all_tests_passed(other_answers): continue
             if not is_orientation_compatible(my_gender, my_orient, other_gender, other_orient): continue
@@ -629,6 +605,7 @@ def get_main_menu(user_id):
         builder.button(text="🧠 Пройти тесты", callback_data="menu_tests")
     builder.button(text="🔍 Найти пару", callback_data="menu_find")
     builder.button(text="👤 Мой профиль", callback_data="menu_profile")
+    builder.button(text="📢 Новости", url=CHANNEL_LINK)
     builder.adjust(1)
     return builder.as_markup()
 
@@ -665,7 +642,7 @@ async def send_user_card(target_message: types.Message, after_id: int | None = N
         return
 
     uid = user[0]
-    tests_passed = is_all_tests_passed(uid)
+    tests_passed = is_all_tests_passed(uid) and get_passed_blocks_count(uid) == 6
     passed_count = get_passed_blocks_count(uid)
     status_line = "✅ Тесты пройдены" if tests_passed else f"⚠️ Тесты не пройдены (блоков: {passed_count} из 6)"
 
@@ -1058,10 +1035,7 @@ async def skip_match(callback: types.CallbackQuery, state: FSMContext):
     try:
         conn = get_conn()
         with conn.cursor() as cur:
-            cur.execute(
-                "INSERT INTO skipped_pairs (user_id, skipped_user_id) VALUES (%s, %s) ON CONFLICT DO NOTHING",
-                (user_id, skipped_id)
-            )
+            cur.execute("INSERT INTO skipped_pairs (user_id, skipped_user_id) VALUES (%s, %s) ON CONFLICT DO NOTHING", (user_id, skipped_id))
         conn.commit()
     except Exception as e:
         if conn: conn.rollback()
@@ -1088,14 +1062,8 @@ async def accept_match(callback: types.CallbackQuery, state: FSMContext):
     try:
         conn = get_conn()
         with conn.cursor() as cur:
-            cur.execute(
-                "INSERT INTO matches (user1_id, user2_id, status) VALUES (%s, %s, 'pending') ON CONFLICT DO NOTHING",
-                (user_id, target_id)
-            )
-            cur.execute(
-                "SELECT user1_id, user2_id, status FROM matches WHERE (user1_id = %s AND user2_id = %s) OR (user1_id = %s AND user2_id = %s)",
-                (user_id, target_id, target_id, user_id)
-            )
+            cur.execute("INSERT INTO matches (user1_id, user2_id, status) VALUES (%s, %s, 'pending') ON CONFLICT DO NOTHING", (user_id, target_id))
+            cur.execute("SELECT user1_id, user2_id, status FROM matches WHERE (user1_id = %s AND user2_id = %s) OR (user1_id = %s AND user2_id = %s)", (user_id, target_id, target_id, user_id))
             match_row = cur.fetchone()
             if not match_row:
                 await callback.answer("Ошибка: запрос не найден.", show_alert=True)
@@ -1108,28 +1076,18 @@ async def accept_match(callback: types.CallbackQuery, state: FSMContext):
 
             if (u1 == user_id and status == 'pending') or (u2 == user_id and status == 'pending'):
                 new_status = 'user1_yes' if u1 == user_id else 'user2_yes'
-                cur.execute(
-                    "UPDATE matches SET status = %s WHERE (user1_id = %s AND user2_id = %s) OR (user1_id = %s AND user2_id = %s)",
-                    (new_status, user_id, target_id, target_id, user_id)
-                )
+                cur.execute("UPDATE matches SET status = %s WHERE (user1_id = %s AND user2_id = %s) OR (user1_id = %s AND user2_id = %s)", (new_status, user_id, target_id, target_id, user_id))
                 conn.commit()
 
                 builder = InlineKeyboardBuilder()
                 builder.button(text="❤️ Да, интересно", callback_data=f"accept_match_{user_id}")
                 builder.button(text="❌ Нет, в меню", callback_data="back_to_menu")
 
-                await bot.send_message(
-                    target_id,
-                    "У меня для тебя новость! 🌹 Я нашла человека, который очень подходит тебе. Хочешь посмотреть?",
-                    reply_markup=builder.as_markup()
-                )
+                await bot.send_message(target_id, "У меня для тебя новость! 🌹 Я нашла человека, который очень подходит тебе. Хочешь посмотреть?", reply_markup=builder.as_markup())
                 await callback.message.answer("Отлично! Я отправила запрос. Ждем ответа.", reply_markup=get_main_menu(user_id))
 
             elif (u1 == user_id and status == 'user2_yes') or (u2 == user_id and status == 'user1_yes'):
-                cur.execute(
-                    "UPDATE matches SET status = 'both_yes' WHERE (user1_id = %s AND user2_id = %s) OR (user1_id = %s AND user2_id = %s)",
-                    (user_id, target_id, target_id, user_id)
-                )
+                cur.execute("UPDATE matches SET status = 'both_yes' WHERE (user1_id = %s AND user2_id = %s) OR (user1_id = %s AND user2_id = %s)", (user_id, target_id, target_id, user_id))
                 cur.execute("SELECT name, age, city, photo_id FROM users WHERE user_id = %s", (target_id,))
                 target_user = cur.fetchone()
                 cur.execute("SELECT name, age, city, photo_id FROM users WHERE user_id = %s", (user_id,))
