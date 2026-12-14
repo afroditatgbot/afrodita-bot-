@@ -1,6 +1,5 @@
 import asyncio
 import logging
-import math
 import os
 import psycopg2
 from psycopg2 import pool
@@ -12,10 +11,9 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from aiohttp import web
 
 # ==========================================
-TOKEN = os.environ["TOKEN"]
-DATABASE_URL = os.environ["DATABASE_URL"]
-ADMIN_ID = int(os.environ["ADMIN_ID"])
-MATCH_THRESHOLD = float(os.getenv("MATCH_THRESHOLD", "78"))
+TOKEN = "9052563800:AAHCEU7SH2BOXreMarnWyky98UG6Cyj12Xc"
+DATABASE_URL = "postgresql://neondb_owner:npg_jwDPFV4dWGR3@ep-lingering-smoke-bek0qffa-pooler.c-9.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require"
+ADMIN_ID = 8875219736
 CHANNEL_LINK = "https://t.me/afrofita_bot_news"
 # ==========================================
 
@@ -93,9 +91,7 @@ QUESTIONS = {
     ]
 }
 
-BLOCK_WEIGHTS = {
-    1: 0.16, 2: 0.26, 3: 0.10, 4: 0.18, 5: 0.24, 6: 0.06,
-}
+BLOCK_WEIGHTS = {1: 0.16, 2: 0.26, 3: 0.10, 4: 0.18, 5: 0.24, 6: 0.06}
 
 # --- ПУЛ ПОДКЛЮЧЕНИЙ ---
 db_pool = None
@@ -108,18 +104,16 @@ def release_conn(conn):
         try:
             db_pool.putconn(conn)
         except Exception as e:
-            logging.error(f"Ошибка возврата соединения в пул: {e}")
+            logging.error(f"Ошибка возврата соединения: {e}")
 
 def init_db():
     global db_pool
     db_pool = psycopg2.pool.SimpleConnectionPool(1, 20, DATABASE_URL)
-
     question_cols = []
     for b in range(1, 7):
         for q in range(1, len(QUESTIONS[f"block{b}"]) + 1):
             question_cols.append(f"b{b}q{q} TEXT")
     question_cols_sql = ",\n            ".join(question_cols)
-
     conn = None
     try:
         conn = get_conn()
@@ -127,12 +121,8 @@ def init_db():
             cur.execute(f"""
                 CREATE TABLE IF NOT EXISTS users (
                     user_id BIGINT PRIMARY KEY,
-                    name TEXT,
-                    age TEXT,
-                    city TEXT,
-                    gender TEXT,
-                    orientation TEXT,
-                    photo_id TEXT,
+                    name TEXT, age TEXT, city TEXT,
+                    gender TEXT, orientation TEXT, photo_id TEXT,
                     {question_cols_sql}
                 )
             """)
@@ -166,8 +156,7 @@ def is_profile_created(user_id):
         conn = get_conn()
         with conn.cursor() as cur:
             cur.execute("SELECT name FROM users WHERE user_id = %s", (user_id,))
-            user = cur.fetchone()
-        return user is not None
+            return cur.fetchone() is not None
     finally:
         release_conn(conn)
 
@@ -183,11 +172,7 @@ def is_block_passed(user_id, block):
         release_conn(conn)
 
 def get_passed_blocks_count(user_id):
-    passed = 0
-    for b in range(1, 7):
-        if is_block_passed(user_id, b):
-            passed += 1
-    return passed
+    return sum(1 for b in range(1, 7) if is_block_passed(user_id, b))
 
 def is_all_tests_passed(user_id):
     conn = None
@@ -206,38 +191,26 @@ def is_all_tests_passed(user_id):
 
 def is_row_all_tests_passed(row_values):
     if not row_values or len(row_values) < 54: return False
-    key_indices = [9, 19, 27, 37, 45, 53]
-    return all(row_values[i] is not None for i in key_indices)
+    return all(row_values[i] is not None for i in [9, 19, 27, 37, 45, 53])
 
 def is_orientation_compatible(gender_a, orient_a, gender_b, orient_b):
     if not gender_a or not orient_a or not gender_b or not orient_b:
         return True
-
     def attracted_to(g, o):
         if o == "orient_bi": return {"gender_male", "gender_female"}
-        if o == "orient_hetero":
-            return {"gender_female"} if g == "gender_male" else {"gender_male"}
+        if o == "orient_hetero": return {"gender_female"} if g == "gender_male" else {"gender_male"}
         if o == "orient_homo": return {g}
         return {"gender_male", "gender_female"}
-
     return (gender_b in attracted_to(gender_a, orient_a)) and (gender_a in attracted_to(gender_b, orient_b))
 
 SCALE = {"yes": 5, "rather_yes": 4, "neutral": 3, "rather_no": 2, "no": 1}
 BLOCK_TITLES = {1: "Темперамент", 2: "Привязанность", 3: "Языки любви", 4: "Близость", 5: "Ценности", 6: "Досуг"}
 
-def _clamp(value):
-    if value < 0: return 0.0
-    if value > 100: return 100.0
-    return float(value)
-
-def _nums(ans_list):
-    return [SCALE.get(a) for a in ans_list]
-
-def _mean(values):
-    present = [v for v in values if v is not None]
-    if not present: return None
-    return sum(present) / len(present)
-
+def _clamp(v): return 0.0 if v < 0 else (100.0 if v > 100 else float(v))
+def _nums(a): return [SCALE.get(x) for x in a]
+def _mean(v):
+    p = [x for x in v if x is not None]
+    return sum(p) / len(p) if p else None
 def _clash(x, y, hi=4, lo=2):
     if x is None or y is None: return False
     return (x >= hi and y <= lo) or (y >= hi and x <= lo)
@@ -246,16 +219,9 @@ def score_block_temperament(a, b):
     n1, n2 = _mean(a[4:8]), _mean(b[4:8])
     e1, e2 = _mean(a[0:4]), _mean(b[0:4])
     i1, i2 = _mean(a[8:10]), _mean(b[8:10])
-
-    if n1 is None or n2 is None: neuroticism = 50.0
-    else: neuroticism = 100 - max(0, max(n1, n2) - 1.4) * 22 - abs(n1 - n2) * 6
-
-    if e1 is None or e2 is None: extraversion = 50.0
-    else: extraversion = 100 - abs(e1 - e2) * 24
-
-    if i1 is None or i2 is None: impulsivity = 50.0
-    else: impulsivity = 100 - max(0, max(i1, i2) - 2.4) * 18 - abs(i1 - i2) * 10
-
+    neuroticism = 50.0 if (n1 is None or n2 is None) else 100 - max(0, max(n1, n2) - 1.4) * 22 - abs(n1 - n2) * 6
+    extraversion = 50.0 if (e1 is None or e2 is None) else 100 - abs(e1 - e2) * 24
+    impulsivity = 50.0 if (i1 is None or i2 is None) else 100 - max(0, max(i1, i2) - 2.4) * 18 - abs(i1 - i2) * 10
     return _clamp(neuroticism * 0.48 + extraversion * 0.32 + impulsivity * 0.20), {
         "both_neurotic": n1 is not None and n2 is not None and min(n1, n2) >= 4
     }
@@ -264,14 +230,11 @@ def score_block_attachment(a, b):
     anx1, anx2 = _mean(a[0:5]), _mean(b[0:5])
     av1, av2 = _mean(a[5:10]), _mean(b[5:10])
     if None in (anx1, anx2, av1, av2): return 50.0, {"trap": False}
-
     def security(anx, av):
         strain = (max(0, anx - 1.6) + max(0, av - 1.6)) / 2
         return max(0.0, 1 - strain / 2.6)
-
     weaker = min(security(anx1, av1), security(anx2, av2))
     score = 32 + weaker * 68
-
     trap = (anx1 >= 3.3 and av2 >= 3.3) or (anx2 >= 3.3 and av1 >= 3.3)
     if trap: score *= 0.38
     elif min(anx1, anx2) >= 3.5: score *= 0.52
@@ -284,11 +247,9 @@ def score_block_love(a, b):
     for i in range(8):
         v1, v2 = a[i], b[i]
         if v1 is None or v2 is None:
-            fits.append(0.0)
-            continue
+            fits.append(0.0); continue
         hi, lo = max(v1, v2), min(v1, v2)
-        if hi >= 4 and lo <= 2:
-            fits.append(-1.0); misses += 1
+        if hi >= 4 and lo <= 2: fits.append(-1.0); misses += 1
         elif hi >= 4 and lo >= 4: fits.append(0.45)
         elif hi <= 2 and lo <= 2: fits.append(0.05)
         elif abs(v1 - v2) <= 1: fits.append(0.1)
@@ -303,37 +264,26 @@ def score_block_intimacy(a, b):
         desire = 100 - abs(desire1 - desire2) * 26
         if a[9] is not None and a[9] >= 4 and desire2 >= 4 and desire1 <= 3: desire -= 12
         if b[9] is not None and b[9] >= 4 and desire1 >= 4 and desire2 <= 3: desire -= 12
-
-    def pole(openness, classic):
-        if openness is None or classic is None: return None
-        return openness - classic
-
+    def pole(op, cl):
+        return None if (op is None or cl is None) else op - cl
     p1, p2 = pole(a[3], a[4]), pole(b[3], b[4])
-    if p1 is None or p2 is None: openness = 60.0
-    else: openness = 100 - abs(p1 - p2) * 14
-
+    openness = 60.0 if (p1 is None or p2 is None) else 100 - abs(p1 - p2) * 14
     if _clash(a[5], b[5]): third = 10.0; third_clash = True
     elif a[5] is not None and b[5] is not None and abs(a[5] - b[5]) <= 1: third = 82.0; third_clash = False
     else: third = 48.0; third_clash = False
-
     if _clash(a[6], b[6]): porn = 30.0
     elif a[6] is not None and b[6] is not None and abs(a[6] - b[6]) <= 1: porn = 80.0
     else: porn = 55.0
-
     if _clash(a[7], b[7]): talk = 28.0
     elif a[7] is not None and b[7] is not None and min(a[7], b[7]) >= 4: talk = 84.0
     elif a[7] is not None and b[7] is not None and max(a[7], b[7]) <= 2: talk = 76.0
     else: talk = 58.0
-
     cheating_clash = _clash(a[8], b[8])
     if cheating_clash: cheating = 8.0
     elif a[8] is not None and b[8] is not None and min(a[8], b[8]) >= 4: cheating = 90.0
     elif a[8] is not None and b[8] is not None and max(a[8], b[8]) <= 2: cheating = 70.0
     else: cheating = 50.0
-
-    if a[1] is None or b[1] is None: frequency = 60.0
-    else: frequency = 100 - abs(a[1] - b[1]) * 22
-
+    frequency = 60.0 if (a[1] is None or b[1] is None) else 100 - abs(a[1] - b[1]) * 22
     score = desire * 0.30 + frequency * 0.14 + openness * 0.12 + third * 0.14 + porn * 0.06 + talk * 0.08 + cheating * 0.16
     flags = {"cheating": cheating_clash, "third": third_clash, "desire": False}
     if desire1 is not None and desire2 is not None and abs(desire1 - desire2) >= 2.5:
@@ -352,36 +302,30 @@ def _same_choice(v1, v2):
 def score_block_values(a, b):
     if None in (a[0], a[1], b[0], b[1]): budget = 50.0
     else:
-        axis1 = a[0] - a[1]; axis2 = b[0] - b[1]
-        budget = max(0.0, 100 - abs(axis1 - axis2) * 14)
-        if axis1 * axis2 < 0 and abs(axis1) >= 2 and abs(axis2) >= 2: budget = min(budget, 28)
-
+        ax1, ax2 = a[0] - a[1], b[0] - b[1]
+        budget = max(0.0, 100 - abs(ax1 - ax2) * 14)
+        if ax1 * ax2 < 0 and abs(ax1) >= 2 and abs(ax2) >= 2: budget = min(budget, 28)
     if None in (a[2], b[2]): control = 50.0
     elif a[2] <= 2 and b[2] <= 2: control = 88.0
     elif a[2] >= 4 and b[2] >= 4: control = 52.0
     elif _clash(a[2], b[2]): control = 24.0
     else: control = 64.0
-
     if None in (a[3], b[3]): chores = 50.0
     elif a[3] >= 4 and b[3] >= 4: chores = 90.0
     elif a[3] <= 2 and b[3] <= 2: chores = 38.0
     elif _clash(a[3], b[3]): chores = 28.0
     else: chores = 60.0
-
     kids_veto = _clash(a[4], b[4])
     if a[4] is None or b[4] is None: kids = 50.0
     elif kids_veto: kids = 6.0
     elif (a[4] >= 4 and b[4] >= 4) or (a[4] <= 2 and b[4] <= 2): kids = 94.0
     elif abs(a[4] - b[4]) <= 1: kids = 72.0
     else: kids = 40.0
-
     roles = _same_choice(a[5], b[5])
     career = _same_choice(a[6], b[6])
-
     if a[7] is None or b[7] is None: support = 55.0
     elif a[7] <= 2 and b[7] <= 2: support = 58.0
     else: support = max(30.0, 100 - abs(a[7] - b[7]) * 14)
-
     score = budget * 0.18 + control * 0.08 + chores * 0.12 + kids * 0.30 + roles * 0.14 + career * 0.12 + support * 0.06
     return _clamp(score), {"kids": kids_veto}
 
@@ -389,14 +333,9 @@ def score_block_hobbies(a, b):
     def outgoing(vals):
         if None in (vals[0], vals[1], vals[5]): return None
         return (vals[0] + vals[1]) / 2 - vals[5]
-
     s1, s2 = outgoing(a), outgoing(b)
-    if s1 is None or s2 is None: lifestyle = 55.0
-    else: lifestyle = 100 - abs(s1 - s2) * 18
-
-    shared = 0
-    for i in (2, 3, 4, 6):
-        if a[i] is not None and b[i] is not None and a[i] >= 4 and b[i] >= 4: shared += 1
+    lifestyle = 55.0 if (s1 is None or s2 is None) else 100 - abs(s1 - s2) * 18
+    shared = sum(1 for i in (2, 3, 4, 6) if a[i] is not None and b[i] is not None and a[i] >= 4 and b[i] >= 4)
     meta_high = (a[7] is not None and b[7] is not None and a[7] >= 4 and b[7] >= 4)
     if meta_high and shared == 0: lifestyle -= 16
     elif shared: lifestyle += shared * 3
@@ -440,33 +379,26 @@ def find_all_matches(user_id):
                 for q in range(1, len(QUESTIONS[f"block{b}"]) + 1):
                     cols.append(f"b{b}q{q}")
             cols_str = ", ".join(cols)
-
             cur.execute(f"SELECT gender, orientation, {cols_str} FROM users WHERE user_id = %s", (user_id,))
             me = cur.fetchone()
             if not me: return []
-
             my_gender, my_orient = me[0], me[1]
             my_answers = me[2:]
             if not is_row_all_tests_passed(my_answers): return []
-
             cur.execute(f"SELECT user_id, name, age, city, gender, orientation, photo_id, {cols_str} FROM users WHERE user_id != %s", (user_id,))
             others = cur.fetchall()
-
             cur.execute("SELECT user1_id, user2_id FROM matches WHERE user1_id = %s OR user2_id = %s", (user_id, user_id))
             matched_rows = cur.fetchall()
             excluded_ids = set()
             for u1, u2 in matched_rows:
                 excluded_ids.add(u2 if u1 == user_id else u1)
-
             cur.execute("SELECT skipped_user_id FROM skipped_pairs WHERE user_id = %s", (user_id,))
             for (sk_id,) in cur.fetchall(): excluded_ids.add(sk_id)
-
         me_blocks = {}
         idx = 0
         for b in range(1, 7):
             me_blocks[b] = my_answers[idx:idx + len(QUESTIONS[f"block{b}"])]
             idx += len(QUESTIONS[f"block{b}"])
-
         candidates = []
         for other in others:
             other_id, other_name, other_age, other_city, other_gender, other_orient, other_photo = other[:7]
@@ -474,13 +406,11 @@ def find_all_matches(user_id):
             other_answers = other[7:]
             if not is_row_all_tests_passed(other_answers): continue
             if not is_orientation_compatible(my_gender, my_orient, other_gender, other_orient): continue
-
             other_blocks = {}
             idx = 0
             for b in range(1, 7):
                 other_blocks[b] = other_answers[idx:idx + len(QUESTIONS[f"block{b}"])]
                 idx += len(QUESTIONS[f"block{b}"])
-
             detail = compute_match(me_blocks, other_blocks)
             score = detail["score"]
             if score >= MATCH_THRESHOLD:
@@ -493,6 +423,8 @@ def find_all_matches(user_id):
         return candidates
     finally:
         release_conn(conn)
+
+MATCH_THRESHOLD = 78.0
 
 def find_best_match(user_id):
     matches_list = find_all_matches(user_id)
@@ -508,14 +440,11 @@ def check_compatibility_with_admin(target_id):
                 for q in range(1, len(QUESTIONS[f"block{b}"]) + 1):
                     cols.append(f"b{b}q{q}")
             cols_str = ", ".join(cols)
-
             cur.execute(f"SELECT {cols_str} FROM users WHERE user_id = %s", (ADMIN_ID,))
             admin_row = cur.fetchone()
             cur.execute(f"SELECT {cols_str} FROM users WHERE user_id = %s", (target_id,))
             target_row = cur.fetchone()
-
         if not admin_row or not target_row: return None
-
         admin_blocks = {}
         target_blocks = {}
         idx = 0
@@ -523,7 +452,6 @@ def check_compatibility_with_admin(target_id):
             admin_blocks[b] = admin_row[idx:idx + len(QUESTIONS[f"block{b}"])]
             target_blocks[b] = target_row[idx:idx + len(QUESTIONS[f"block{b}"])]
             idx += len(QUESTIONS[f"block{b}"])
-
         return compute_match(admin_blocks, target_blocks)
     finally:
         release_conn(conn)
@@ -531,7 +459,7 @@ def check_compatibility_with_admin(target_id):
 async def send_candidate_card(target_message: types.Message, candidate: dict, position: int, total: int):
     header = (
         f"Я нашла для тебя подходящих людей: **{total}** 🌹\n"
-        f"Кандидат **#{position} из {total}** (по приоритету совместимости):\n\n"
+        f"Кандидат **#{position} из {total}**:\n\n"
         f"Имя: {candidate['name']}\n"
         f"Возраст: {candidate['age']}\n"
         f"Город: {candidate['city']}\n\n"
@@ -543,7 +471,6 @@ async def send_candidate_card(target_message: types.Message, candidate: dict, po
     builder.button(text="⏭ Следующий", callback_data=f"skip_match_{candidate['user_id']}")
     builder.button(text="⬅️ В меню", callback_data="back_to_menu")
     builder.adjust(1)
-
     if candidate.get("photo_id"):
         await target_message.answer_photo(photo=candidate["photo_id"], caption=header, parse_mode="Markdown", reply_markup=builder.as_markup())
     else:
@@ -554,10 +481,8 @@ async def check_and_notify_match(user_id):
     try:
         candidates = find_all_matches(user_id)
         if not candidates: return False
-
         top_match = candidates[0]
         total = len(candidates)
-
         text = (
             f"Я нашла для тебя подходящих людей: **{total}**! 🌹\n"
             f"Начинаю с самого приоритетного (#1 из {total}):\n\n"
@@ -568,13 +493,11 @@ async def check_and_notify_match(user_id):
             f"{format_block_lines(top_match['blocks'])}\n\n"
             f"Хочешь отправить запрос на общение?"
         )
-
         builder = InlineKeyboardBuilder()
         builder.button(text="❤️ Хочу пообщаться", callback_data=f"accept_match_{top_match['user_id']}")
         builder.button(text="⏭ Следующий", callback_data=f"skip_match_{top_match['user_id']}")
         builder.button(text="❌ В меню", callback_data="back_to_menu")
         builder.adjust(1)
-
         if top_match.get("photo_id"):
             await bot.send_photo(user_id, photo=top_match["photo_id"], caption=text, parse_mode="Markdown", reply_markup=builder.as_markup())
         else:
@@ -588,12 +511,8 @@ async def check_and_notify_match(user_id):
         release_conn(conn)
 
 class Form(StatesGroup):
-    name = State()
-    age = State()
-    city = State()
-    gender = State()
-    orientation = State()
-    photo = State()
+    name = State(); age = State(); city = State()
+    gender = State(); orientation = State(); photo = State()
     for b in range(1, 7):
         for q in range(1, len(QUESTIONS[f"block{b}"]) + 1):
             locals()[f"b{b}q{q}"] = State()
@@ -635,17 +554,14 @@ async def send_user_card(target_message: types.Message, after_id: int | None = N
             user = cur.fetchone()
     finally:
         release_conn(conn)
-
     if not user:
         if after_id is None: await target_message.answer("В базе пока нет анкет.")
         else: await target_message.answer("Это была последняя анкета. 🌹")
         return
-
     uid = user[0]
     tests_passed = is_all_tests_passed(uid) and get_passed_blocks_count(uid) == 6
     passed_count = get_passed_blocks_count(uid)
     status_line = "✅ Тесты пройдены" if tests_passed else f"⚠️ Тесты не пройдены (блоков: {passed_count} из 6)"
-
     text = f"Анкета:\nИмя: {user[1]}\nВозраст: {user[2]}\nГород: {user[3]}\n{status_line}"
     builder = InlineKeyboardBuilder()
     builder.button(text="📊 Посмотреть ответы", callback_data=f"admin_view_{uid}")
@@ -658,7 +574,6 @@ async def send_user_card(target_message: types.Message, after_id: int | None = N
     builder.button(text="➡️ Далее", callback_data=f"next_user_{uid}")
     builder.button(text="⬅️ В меню", callback_data="back_to_menu")
     builder.adjust(1, 1, 1, 1, 1, 2, 1)
-
     if user[4]:
         await target_message.answer_photo(photo=user[4], caption=text, reply_markup=builder.as_markup())
     else:
@@ -729,11 +644,9 @@ async def admin_view_answers(callback: types.CallbackQuery):
             row = cur.fetchone()
     finally:
         release_conn(conn)
-
     if not row:
         await callback.answer("Ошибка.", show_alert=True)
         return
-
     scale_text = {"yes": "Согл", "rather_yes": "Скор.да", "neutral": "Нейтр", "rather_no": "Скор.нет", "no": "Нет"}
     text = f"📝 **Ответы пользователя {target_id}:**\n\n"
     idx = 0
@@ -746,7 +659,6 @@ async def admin_view_answers(callback: types.CallbackQuery):
             if (q + 1) % 4 == 0: text += "\n"
         text += "\n\n"
         idx += len(QUESTIONS[f"block{b}"])
-
     if len(text) > 4000:
         for i in range(0, len(text), 4000):
             await callback.message.answer(text[i:i + 4000], parse_mode="Markdown")
@@ -798,7 +710,6 @@ async def admin_delete_user(callback: types.CallbackQuery):
         return
     finally:
         release_conn(conn)
-
     await callback.message.answer(f"Анкета {target_id} успешно удалена. 🗑")
     await callback.answer("Удалено!")
     await send_user_card(callback.message, after_id=target_id)
@@ -893,7 +804,6 @@ async def process_photo(message: types.Message, state: FSMContext):
         return
     finally:
         release_conn(conn)
-
     await message.answer("Анкета с фото сохранена! Теперь можешь пройти тесты.", reply_markup=get_main_menu(message.from_user.id))
     await bot.send_message(ADMIN_ID, f"👤 **Новая анкета!**\nИмя: {data['name']}\nВозраст: {data['age']}\nГород: {data['city']}")
     await state.clear()
@@ -979,7 +889,6 @@ async def process_answer(callback: types.CallbackQuery, state: FSMContext):
             return
         finally:
             release_conn(conn)
-
         if is_all_tests_passed(callback.from_user.id):
             msg = "Блок пройден! 🎉 Это был последний блок. Теперь я знаю о тебе всё! Ищу пару..."
             await callback.message.answer(msg)
@@ -997,15 +906,13 @@ async def process_answer(callback: types.CallbackQuery, state: FSMContext):
 
 @dp.callback_query(F.data == "menu_find")
 async def menu_find(callback: types.CallbackQuery, state: FSMContext):
+    await callback.answer()
     if not is_profile_created(callback.from_user.id):
         await callback.message.answer("Сначала покажи мне себя, смертный. 🌹 Заполни анкету.", reply_markup=get_main_menu(callback.from_user.id))
-        await callback.answer()
         return
     if not is_all_tests_passed(callback.from_user.id):
         await callback.message.answer("Ты не прошел все тесты! 🌹 Пройди оставшиеся блоки!", reply_markup=get_main_menu(callback.from_user.id))
-        await callback.answer()
         return
-
     msg = await callback.message.answer("Ищу подходящих тебе людей... 🔍")
     try:
         candidates = find_all_matches(callback.from_user.id)
@@ -1025,7 +932,6 @@ async def menu_find(callback: types.CallbackQuery, state: FSMContext):
             f"Я просмотрела смертных, но пока не вижу подходящих вариантов. 🏛️\n\n"
             f"Не спеши. Возможно, твоя половинка еще не заполнила анкету. Я напишу тебе, как только кто-то появится (с совместимостью от {MATCH_THRESHOLD:.0f}%)."
         )
-    await callback.answer()
 
 @dp.callback_query(F.data.startswith("skip_match_"))
 async def skip_match(callback: types.CallbackQuery, state: FSMContext):
@@ -1042,7 +948,6 @@ async def skip_match(callback: types.CallbackQuery, state: FSMContext):
         logging.error(f"Ошибка при пролистывании кандидата: {e}")
     finally:
         release_conn(conn)
-
     candidates = find_all_matches(user_id)
     if not candidates:
         await callback.message.answer(
@@ -1068,24 +973,19 @@ async def accept_match(callback: types.CallbackQuery, state: FSMContext):
             if not match_row:
                 await callback.answer("Ошибка: запрос не найден.", show_alert=True)
                 return
-
             u1, u2, status = match_row
             if status == 'both_yes':
                 await callback.message.answer("Вы уже нашли друг друга! Проверьте чат.")
                 return
-
             if (u1 == user_id and status == 'pending') or (u2 == user_id and status == 'pending'):
                 new_status = 'user1_yes' if u1 == user_id else 'user2_yes'
                 cur.execute("UPDATE matches SET status = %s WHERE (user1_id = %s AND user2_id = %s) OR (user1_id = %s AND user2_id = %s)", (new_status, user_id, target_id, target_id, user_id))
                 conn.commit()
-
                 builder = InlineKeyboardBuilder()
                 builder.button(text="❤️ Да, интересно", callback_data=f"accept_match_{user_id}")
                 builder.button(text="❌ Нет, в меню", callback_data="back_to_menu")
-
                 await bot.send_message(target_id, "У меня для тебя новость! 🌹 Я нашла человека, который очень подходит тебе. Хочешь посмотреть?", reply_markup=builder.as_markup())
                 await callback.message.answer("Отлично! Я отправила запрос. Ждем ответа.", reply_markup=get_main_menu(user_id))
-
             elif (u1 == user_id and status == 'user2_yes') or (u2 == user_id and status == 'user1_yes'):
                 cur.execute("UPDATE matches SET status = 'both_yes' WHERE (user1_id = %s AND user2_id = %s) OR (user1_id = %s AND user2_id = %s)", (user_id, target_id, target_id, user_id))
                 cur.execute("SELECT name, age, city, photo_id FROM users WHERE user_id = %s", (target_id,))
@@ -1093,7 +993,6 @@ async def accept_match(callback: types.CallbackQuery, state: FSMContext):
                 cur.execute("SELECT name, age, city, photo_id FROM users WHERE user_id = %s", (user_id,))
                 current_user = cur.fetchone()
                 conn.commit()
-
                 if target_user:
                     text = f"УРА! Вы оба согласились! 🎉\n\nЗнакомься:\nИмя: {target_user[0]}\nВозраст: {target_user[1]}\nГород: {target_user[2]}\n\nЧтобы связаться, нажми на кнопку ниже."
                     builder = InlineKeyboardBuilder()
@@ -1103,7 +1002,6 @@ async def accept_match(callback: types.CallbackQuery, state: FSMContext):
                         await callback.message.answer_photo(photo=target_user[3], caption=text, reply_markup=builder.as_markup())
                     else:
                         await callback.message.answer(text, reply_markup=builder.as_markup())
-
                 if current_user:
                     text1 = f"УРА! Вы оба согласились! 🎉\n\nЗнакомься:\nИмя: {current_user[0]}\nВозраст: {current_user[1]}\nГород: {current_user[2]}\n\nЧтобы связаться, нажми на кнопку ниже."
                     builder1 = InlineKeyboardBuilder()
@@ -1113,11 +1011,9 @@ async def accept_match(callback: types.CallbackQuery, state: FSMContext):
                         await bot.send_photo(chat_id=target_id, photo=current_user[3], caption=text1, reply_markup=builder1.as_markup())
                     else:
                         await bot.send_message(chat_id=target_id, text=text1, reply_markup=builder1.as_markup())
-
                 name_target = target_user[0] if target_user else str(target_id)
                 name_current = current_user[0] if current_user else str(user_id)
                 await bot.send_message(ADMIN_ID, f"💞 **Взаимная симпатия!**\n{name_target} и {name_current} сошлись!")
-
             else:
                 await callback.message.answer("Вы уже согласились! Проверьте чат.")
     except Exception as e:
