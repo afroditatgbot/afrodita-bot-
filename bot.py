@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import math
 import os
 import psycopg2
 from psycopg2 import pool
@@ -14,10 +15,10 @@ from aiohttp import web
 TOKEN = os.getenv("TOKEN", "9052563800:AAHCEU7SH2BOXreMarnWyky98UG6Cyj12Xc")
 DATABASE_URL = os.getenv(
     "DATABASE_URL",
-    "postgresql://neondb_owner:npg_jwDPFV4dWGR3@ep-lingering-smoke-bek0qffa-pooler.c-9.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require"
+    "postgresql://neondb_owner:npg_jwDPFV4dWGR3@ep-lingering-smoke-bek0qffa-pooler.c-9.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require",
 )
 ADMIN_ID = int(os.getenv("ADMIN_ID", "8875219736"))
-MATCH_THRESHOLD = float(os.getenv("MATCH_THRESHOLD", "65.0"))
+MATCH_THRESHOLD = float(os.getenv("MATCH_THRESHOLD", "78"))
 # ==========================================
 
 logging.basicConfig(level=logging.INFO)
@@ -95,12 +96,12 @@ QUESTIONS = {
 }
 
 BLOCK_WEIGHTS = {
-    1: 0.12,
-    2: 0.22,
-    3: 0.15,
-    4: 0.18,
-    5: 0.21,
-    6: 0.12,
+    1: 0.16,  # эмоциональный фон и быт, не «насколько вы копии»
+    2: 0.26,  # тип привязанности: похожие тревожные — плохая пара
+    3: 0.10,  # закрывается ли потребность, а не совпал ли ответ
+    4: 0.18,  # совпал ли темп близости и нет ли запретных развилок
+    5: 0.24,  # дети, деньги, роли
+    6: 0.06,  # образ выходных, а не общий список хобби
 }
 
 # --- ПУЛ ПОДКЛЮЧЕНИЙ ---
@@ -226,139 +227,334 @@ def is_orientation_compatible(gender_a, orient_a, gender_b, orient_b):
 
     return (gender_b in attracted_to(gender_a, orient_a)) and (gender_a in attracted_to(gender_b, orient_b))
 
-# --- УМНАЯ МАТЕМАТИКА ---
-def calculate_compatibility(block, ans1_list, ans2_list):
-    scale = {"yes": 5, "rather_yes": 4, "neutral": 3, "rather_no": 2, "no": 1}
+# --- СОВМЕСТИМОСТЬ ПАРЫ, НЕ ПОХОЖЕСТЬ АНКЕТ ---
+SCALE = {"yes": 5, "rather_yes": 4, "neutral": 3, "rather_no": 2, "no": 1}
+BLOCK_TITLES = {
+    1: "Темперамент",
+    2: "Привязанность",
+    3: "Языки любви",
+    4: "Близость",
+    5: "Ценности",
+    6: "Досуг",
+}
 
-    if block == 1:
-        total = 0
-        for i in range(10):
-            try:
-                v1, v2 = scale[ans1_list[i]], scale[ans2_list[i]]
-                diff = abs(v1 - v2)
-                if diff == 0:
-                    total += 40
-                elif diff == 1:
-                    total += 80
-                elif diff == 2:
-                    total += 100
-                elif diff == 3:
-                    total += 70
-                else:
-                    total += 40
-            except (KeyError, TypeError):
-                total += 50
-        return total / 10
+def _clamp(value):
+    if value < 0:
+        return 0.0
+    if value > 100:
+        return 100.0
+    return float(value)
 
-    elif block == 2:
-        def get_type(ans_list):
-            anxiety = sum(scale[ans_list[i]] for i in range(5)) / 5
-            avoidance = sum(scale[ans_list[i]] for i in range(5, 10)) / 5
-            if anxiety < 3 and avoidance < 3:
-                return "secure"
-            elif anxiety >= 3 and avoidance < 3:
-                return "anxious"
-            elif anxiety < 3 and avoidance >= 3:
-                return "avoidant"
-            else:
-                return "fearful"
+def _nums(ans_list):
+    return [SCALE.get(a) for a in ans_list]
 
-        try:
-            t1 = get_type(ans1_list)
-            t2 = get_type(ans2_list)
-        except (KeyError, TypeError):
-            return 50
+def _mean(values):
+    present = [v for v in values if v is not None]
+    if not present:
+        return None
+    return sum(present) / len(present)
 
-        matrix = {
-            ("secure", "secure"): 100,
-            ("anxious", "secure"): 90,
-            ("avoidant", "secure"): 80,
-            ("fearful", "secure"): 70,
-            ("anxious", "anxious"): 45,
-            ("anxious", "avoidant"): 15,
-            ("anxious", "fearful"): 25,
-            ("avoidant", "avoidant"): 35,
-            ("avoidant", "fearful"): 25,
-            ("fearful", "fearful"): 15,
-        }
-        pair = tuple(sorted([t1, t2]))
-        return matrix.get(pair, 50)
+def _clash(x, y, hi=4, lo=2):
+    if x is None or y is None:
+        return False
+    return (x >= hi and y <= lo) or (y >= hi and x <= lo)
 
-    elif block == 3:
-        total = 0
-        for i in range(8):
-            try:
-                diff = abs(scale[ans1_list[i]] - scale[ans2_list[i]])
-                total += max(0, 100 - (diff * 25))
-            except (KeyError, TypeError):
-                total += 50
-        return total / 8
+def score_block_temperament(a, b):
+    n1, n2 = _mean(a[4:8]), _mean(b[4:8])
+    e1, e2 = _mean(a[0:4]), _mean(b[0:4])
+    i1, i2 = _mean(a[8:10]), _mean(b[8:10])
 
-    elif block == 4:
-        try:
-            if scale.get(ans1_list[8], 0) >= 4 and scale.get(ans2_list[8], 0) <= 2:
-                return 0
-            if scale.get(ans2_list[8], 0) >= 4 and scale.get(ans1_list[8], 0) <= 2:
-                return 0
-        except (KeyError, TypeError):
-            pass
+    if n1 is None or n2 is None:
+        neuroticism = 50.0
+    else:
+        neuroticism = 100 - max(0, max(n1, n2) - 1.4) * 22 - abs(n1 - n2) * 6
 
-        total = 0
-        for i in range(10):
-            try:
-                diff = abs(scale[ans1_list[i]] - scale[ans2_list[i]])
-                penalty = 15 if i == 5 else 25
-                total += max(0, 100 - (diff * penalty))
-            except (KeyError, TypeError):
-                total += 50
-        return total / 10
+    if e1 is None or e2 is None:
+        extraversion = 50.0
+    else:
+        extraversion = 100 - abs(e1 - e2) * 24
 
-    elif block == 5:
-        try:
-            if scale.get(ans1_list[4], 0) >= 4 and scale.get(ans2_list[4], 0) <= 2:
-                return 0
-            if scale.get(ans2_list[4], 0) >= 4 and scale.get(ans1_list[4], 0) <= 2:
-                return 0
-        except (KeyError, TypeError):
-            pass
+    if i1 is None or i2 is None:
+        impulsivity = 50.0
+    else:
+        impulsivity = 100 - max(0, max(i1, i2) - 2.4) * 18 - abs(i1 - i2) * 10
 
-        total = 0
-        for i in range(8):
-            try:
-                diff = abs(scale[ans1_list[i]] - scale[ans2_list[i]])
-                total += max(0, 100 - (diff * 25))
-            except (KeyError, TypeError):
-                total += 50
+    return _clamp(neuroticism * 0.48 + extraversion * 0.32 + impulsivity * 0.20), {
+        "both_neurotic": n1 is not None and n2 is not None and min(n1, n2) >= 4
+    }
 
-        try:
-            if scale.get(ans1_list[0], 0) >= 4 and scale.get(ans2_list[1], 0) >= 4:
-                total = max(0, total - 150)
-        except (KeyError, TypeError):
-            pass
+def score_block_attachment(a, b):
+    anx1, anx2 = _mean(a[0:5]), _mean(b[0:5])
+    av1, av2 = _mean(a[5:10]), _mean(b[5:10])
+    if None in (anx1, anx2, av1, av2):
+        return 50.0, {"trap": False}
 
-        return total / 8
+    def security(anx, av):
+        strain = (max(0, anx - 1.6) + max(0, av - 1.6)) / 2
+        return max(0.0, 1 - strain / 2.6)
 
-    elif block == 6:
-        total = 0
-        for i in range(8):
-            try:
-                diff = abs(scale[ans1_list[i]] - scale[ans2_list[i]])
-                total += max(0, 100 - (diff * 25))
-            except (KeyError, TypeError):
-                total += 50
-        return total / 8
+    weaker = min(security(anx1, av1), security(anx2, av2))
+    score = 32 + weaker * 68
 
-    return 50
+    trap = (anx1 >= 3.3 and av2 >= 3.3) or (anx2 >= 3.3 and av1 >= 3.3)
+    if trap:
+        score *= 0.38
+    elif min(anx1, anx2) >= 3.5:
+        score *= 0.52
+    elif min(av1, av2) >= 3.5:
+        score *= 0.60
+    return _clamp(score), {"trap": trap}
+
+def score_block_love(a, b):
+    fits = []
+    misses = 0
+    for i in range(8):
+        v1, v2 = a[i], b[i]
+        if v1 is None or v2 is None:
+            fits.append(0.0)
+            continue
+        hi, lo = max(v1, v2), min(v1, v2)
+        if hi >= 4 and lo <= 2:
+            fits.append(-1.0)
+            misses += 1
+        elif hi >= 4 and lo >= 4:
+            fits.append(0.45)
+        elif hi <= 2 and lo <= 2:
+            fits.append(0.05)
+        elif abs(v1 - v2) <= 1:
+            fits.append(0.1)
+        else:
+            fits.append(-0.25)
+    return _clamp(60 + (sum(fits) / len(fits)) * 40 - misses * 12)
+
+def score_block_intimacy(a, b):
+    desire1 = _mean((a[0], a[2]))
+    desire2 = _mean((b[0], b[2]))
+    if desire1 is None or desire2 is None:
+        desire = 50.0
+    else:
+        desire = 100 - abs(desire1 - desire2) * 26
+        if a[9] is not None and a[9] >= 4 and desire2 >= 4 and desire1 <= 3:
+            desire -= 12
+        if b[9] is not None and b[9] >= 4 and desire1 >= 4 and desire2 <= 3:
+            desire -= 12
+
+    def pole(openness, classic):
+        if openness is None or classic is None:
+            return None
+        return openness - classic
+
+    p1, p2 = pole(a[3], a[4]), pole(b[3], b[4])
+    if p1 is None or p2 is None:
+        openness = 60.0
+    else:
+        openness = 100 - abs(p1 - p2) * 14
+
+    if _clash(a[5], b[5]):
+        third = 10.0
+        third_clash = True
+    elif a[5] is not None and b[5] is not None and abs(a[5] - b[5]) <= 1:
+        third = 82.0
+        third_clash = False
+    else:
+        third = 48.0
+        third_clash = False
+
+    if _clash(a[6], b[6]):
+        porn = 30.0
+    elif a[6] is not None and b[6] is not None and abs(a[6] - b[6]) <= 1:
+        porn = 80.0
+    else:
+        porn = 55.0
+
+    if _clash(a[7], b[7]):
+        talk = 28.0
+    elif a[7] is not None and b[7] is not None and min(a[7], b[7]) >= 4:
+        talk = 84.0
+    elif a[7] is not None and b[7] is not None and max(a[7], b[7]) <= 2:
+        talk = 76.0
+    else:
+        talk = 58.0
+
+    cheating_clash = _clash(a[8], b[8])
+    if cheating_clash:
+        cheating = 8.0
+    elif a[8] is not None and b[8] is not None and min(a[8], b[8]) >= 4:
+        cheating = 90.0
+    elif a[8] is not None and b[8] is not None and max(a[8], b[8]) <= 2:
+        cheating = 70.0
+    else:
+        cheating = 50.0
+
+    if a[1] is None or b[1] is None:
+        frequency = 60.0
+    else:
+        frequency = 100 - abs(a[1] - b[1]) * 22
+
+    score = (
+        desire * 0.30
+        + frequency * 0.14
+        + openness * 0.12
+        + third * 0.14
+        + porn * 0.06
+        + talk * 0.08
+        + cheating * 0.16
+    )
+    flags = {"cheating": cheating_clash, "third": third_clash, "desire": False}
+    if desire1 is not None and desire2 is not None and abs(desire1 - desire2) >= 2.5:
+        flags["desire"] = True
+        score = min(score, 34)
+    if cheating_clash:
+        score = min(score, 30)
+    if third_clash:
+        score = min(score, 42)
+    return _clamp(score), flags
+
+def _same_choice(v1, v2):
+    if v1 is None or v2 is None:
+        return 50.0
+    if _clash(v1, v2):
+        return 18.0
+    if (v1 >= 4 and v2 >= 4) or (v1 <= 2 and v2 <= 2):
+        return 90.0
+    if abs(v1 - v2) <= 1:
+        return 74.0
+    return 46.0
+
+def score_block_values(a, b):
+    if None in (a[0], a[1], b[0], b[1]):
+        budget = 50.0
+    else:
+        axis1 = a[0] - a[1]
+        axis2 = b[0] - b[1]
+        budget = max(0.0, 100 - abs(axis1 - axis2) * 14)
+        if axis1 * axis2 < 0 and abs(axis1) >= 2 and abs(axis2) >= 2:
+            budget = min(budget, 28)
+
+    if None in (a[2], b[2]):
+        control = 50.0
+    elif a[2] <= 2 and b[2] <= 2:
+        control = 88.0
+    elif a[2] >= 4 and b[2] >= 4:
+        control = 52.0
+    elif _clash(a[2], b[2]):
+        control = 24.0
+    else:
+        control = 64.0
+
+    if None in (a[3], b[3]):
+        chores = 50.0
+    elif a[3] >= 4 and b[3] >= 4:
+        chores = 90.0
+    elif a[3] <= 2 and b[3] <= 2:
+        chores = 38.0
+    elif _clash(a[3], b[3]):
+        chores = 28.0
+    else:
+        chores = 60.0
+
+    kids_veto = _clash(a[4], b[4])
+    if a[4] is None or b[4] is None:
+        kids = 50.0
+    elif kids_veto:
+        kids = 6.0
+    elif (a[4] >= 4 and b[4] >= 4) or (a[4] <= 2 and b[4] <= 2):
+        kids = 94.0
+    elif abs(a[4] - b[4]) <= 1:
+        kids = 72.0
+    else:
+        kids = 40.0
+
+    roles = _same_choice(a[5], b[5])
+    career = _same_choice(a[6], b[6])
+
+    if a[7] is None or b[7] is None:
+        support = 55.0
+    elif a[7] <= 2 and b[7] <= 2:
+        support = 58.0
+    else:
+        support = max(30.0, 100 - abs(a[7] - b[7]) * 14)
+
+    score = (
+        budget * 0.18
+        + control * 0.08
+        + chores * 0.12
+        + kids * 0.30
+        + roles * 0.14
+        + career * 0.12
+        + support * 0.06
+    )
+    return _clamp(score), {"kids": kids_veto}
+
+def score_block_hobbies(a, b):
+    def outgoing(vals):
+        if None in (vals[0], vals[1], vals[5]):
+            return None
+        return (vals[0] + vals[1]) / 2 - vals[5]
+
+    s1, s2 = outgoing(a), outgoing(b)
+    if s1 is None or s2 is None:
+        lifestyle = 55.0
+    else:
+        lifestyle = 100 - abs(s1 - s2) * 18
+
+    shared = 0
+    for i in (2, 3, 4, 6):
+        if a[i] is not None and b[i] is not None and a[i] >= 4 and b[i] >= 4:
+            shared += 1
+    meta_high = (
+        a[7] is not None and b[7] is not None and a[7] >= 4 and b[7] >= 4
+    )
+    if meta_high and shared == 0:
+        lifestyle -= 16
+    elif shared:
+        lifestyle += shared * 3
+    clash = s1 is not None and s2 is not None and abs(s1 - s2) >= 4.5
+    return _clamp(lifestyle), {"lifestyle": clash}
+
+def compute_match(me_blocks, other_blocks):
+    numbered = {b: (_nums(me_blocks[b]), _nums(other_blocks[b])) for b in range(1, 7)}
+    temperament, temp_flags = score_block_temperament(*numbered[1])
+    attachment, attachment_flags = score_block_attachment(*numbered[2])
+    intimacy, intimacy_flags = score_block_intimacy(*numbered[4])
+    values, value_flags = score_block_values(*numbered[5])
+    hobbies, hobby_flags = score_block_hobbies(*numbered[6])
+    blocks = {
+        1: temperament,
+        2: attachment,
+        3: score_block_love(*numbered[3]),
+        4: intimacy,
+        5: values,
+        6: hobbies,
+    }
+    total = sum(blocks[b] * BLOCK_WEIGHTS[b] for b in range(1, 7))
+    if attachment_flags["trap"]:
+        total *= 0.72
+    if temp_flags["both_neurotic"]:
+        total *= 0.82
+    if hobby_flags["lifestyle"]:
+        total *= 0.78
+    if value_flags["kids"]:
+        total = min(total, 40)
+    if intimacy_flags["cheating"]:
+        total = min(total, 45)
+    if intimacy_flags["desire"]:
+        total *= 0.80
+    if intimacy_flags["third"]:
+        total *= 0.80
+    return {"score": _clamp(total), "blocks": blocks}
 
 def compute_weighted_score(me_blocks, other_blocks):
-    weighted_sum = 0.0
-    for b in range(1, 7):
-        score_b = calculate_compatibility(b, me_blocks[b], other_blocks[b])
-        weighted_sum += score_b * BLOCK_WEIGHTS[b]
-    return weighted_sum
+    return compute_match(me_blocks, other_blocks)["score"]
+
+def format_block_lines(blocks):
+    lines = [f"{BLOCK_TITLES[b]}: {blocks[b]:.0f}%" for b in range(1, 7)]
+    weak = [BLOCK_TITLES[b] for b in range(1, 7) if blocks[b] < 55]
+    if weak:
+        lines.append("Слабее всего: " + ", ".join(weak))
+    return "\n".join(lines)
 
 def find_all_matches(user_id):
-    """Возвращает список всех подходящих кандидатов, отсортированный от самого высокого % совместимости к меньшему."""
     conn = None
     try:
         conn = get_conn()
@@ -424,7 +620,8 @@ def find_all_matches(user_id):
                 other_blocks[b] = other_answers[idx:idx + len(QUESTIONS[f"block{b}"])]
                 idx += len(QUESTIONS[f"block{b}"])
 
-            score = compute_weighted_score(me_blocks, other_blocks)
+            detail = compute_match(me_blocks, other_blocks)
+            score = detail["score"]
 
             if score >= MATCH_THRESHOLD:
                 candidates.append({
@@ -433,7 +630,8 @@ def find_all_matches(user_id):
                     "age": other_age,
                     "city": other_city,
                     "photo_id": other_photo,
-                    "score": score
+                    "score": score,
+                    "blocks": detail["blocks"],
                 })
 
         candidates.sort(key=lambda x: x["score"], reverse=True)
@@ -445,7 +643,6 @@ def find_best_match(user_id):
     matches_list = find_all_matches(user_id)
     return matches_list[0] if matches_list else None
 
-# --- ЛИЧНАЯ СОВМЕСТИМОСТЬ С АДМИНОМ ---
 def check_compatibility_with_admin(target_id):
     conn = None
     try:
@@ -474,7 +671,7 @@ def check_compatibility_with_admin(target_id):
             target_blocks[b] = target_row[idx:idx + len(QUESTIONS[f"block{b}"])]
             idx += len(QUESTIONS[f"block{b}"])
 
-        return compute_weighted_score(admin_blocks, target_blocks)
+        return compute_match(admin_blocks, target_blocks)
     finally:
         release_conn(conn)
 
@@ -485,7 +682,8 @@ async def send_candidate_card(target_message: types.Message, candidate: dict, po
         f"Имя: {candidate['name']}\n"
         f"Возраст: {candidate['age']}\n"
         f"Город: {candidate['city']}\n\n"
-        f"Совместимость: **{candidate['score']:.0f}%**"
+        f"Совместимость: **{candidate['score']:.0f}%**\n"
+        f"{format_block_lines(candidate['blocks'])}"
     )
     builder = InlineKeyboardBuilder()
     builder.button(text="❤️ Хочу пообщаться", callback_data=f"accept_match_{candidate['user_id']}")
@@ -519,7 +717,8 @@ async def check_and_notify_match(user_id):
             f"Имя: {top_match['name']}\n"
             f"Возраст: {top_match['age']}\n"
             f"Город: {top_match['city']}\n\n"
-            f"Совместимость: **{top_match['score']:.0f}%**\n\n"
+            f"Совместимость: **{top_match['score']:.0f}%**\n"
+            f"{format_block_lines(top_match['blocks'])}\n\n"
             f"Хочешь отправить запрос на общение?"
         )
 
@@ -548,7 +747,6 @@ async def check_and_notify_match(user_id):
     finally:
         release_conn(conn)
 
-# --- СОСТОЯНИЯ ---
 class Form(StatesGroup):
     name = State()
     age = State()
@@ -560,7 +758,6 @@ class Form(StatesGroup):
         for q in range(1, len(QUESTIONS[f"block{b}"]) + 1):
             locals()[f"b{b}q{q}"] = State()
 
-# --- МЕНЮ ---
 def get_main_menu(user_id):
     builder = InlineKeyboardBuilder()
     builder.button(text="📝 Заполнить анкету", callback_data="menu_anketa")
@@ -589,7 +786,6 @@ async def cmd_start(message: types.Message, state: FSMContext):
         )
     await message.answer(welcome_text, reply_markup=get_main_menu(message.from_user.id))
 
-# --- АДМИН-ПАНЕЛЬ ---
 async def send_user_card(target_message: types.Message, after_id: int | None = None):
     conn = None
     try:
@@ -696,13 +892,17 @@ async def admin_comp_with_me(callback: types.CallbackQuery):
         return
 
     target_id = int(callback.data.replace("admin_comp_", ""))
-    score = check_compatibility_with_admin(target_id)
+    result = check_compatibility_with_admin(target_id)
 
-    if score is None:
+    if result is None:
         await callback.answer("Недостаточно данных для расчета.", show_alert=True)
         return
 
-    await callback.message.answer(f"💘 Твоя совместимость с этим человеком: **{score:.0f}%**", parse_mode="Markdown")
+    text = (
+        f"💘 Общая совместимость: **{result['score']:.0f}%**\n\n"
+        f"{format_block_lines(result['blocks'])}"
+    )
+    await callback.message.answer(text, parse_mode="Markdown")
     await callback.answer()
 
 @dp.callback_query(F.data.startswith("next_user_"))
@@ -743,7 +943,6 @@ async def admin_delete_user(callback: types.CallbackQuery):
     await callback.answer("Удалено!")
     await send_user_card(callback.message, after_id=target_id)
 
-# --- СТАТИСТИКА ---
 @dp.message(Command("afroditainfo"))
 async def cmd_info(message: types.Message):
     if message.from_user.id != ADMIN_ID:
@@ -769,7 +968,6 @@ async def cmd_info(message: types.Message):
     )
     await message.answer(text, parse_mode="Markdown")
 
-# --- АНКЕТА ---
 @dp.callback_query(F.data == "menu_anketa")
 async def menu_anketa(callback: types.CallbackQuery, state: FSMContext):
     await callback.message.answer("Как тебя зовут?")
@@ -858,7 +1056,6 @@ async def process_photo(message: types.Message, state: FSMContext):
     await bot.send_message(ADMIN_ID, f"👤 **Новая анкета!**\nИмя: {data['name']}\nВозраст: {data['age']}\nГород: {data['city']}")
     await state.clear()
 
-# --- ТЕСТЫ ---
 @dp.callback_query(F.data == "menu_tests")
 async def menu_tests(callback: types.CallbackQuery, state: FSMContext):
     if not is_profile_created(callback.from_user.id):
@@ -964,7 +1161,6 @@ async def process_answer(callback: types.CallbackQuery, state: FSMContext):
             await callback.message.answer(msg, reply_markup=get_main_menu(callback.from_user.id))
         await state.clear()
 
-# --- ПОИСК ПАРЫ (ПО ПРИОРИТЕТУ С ЛИСТАНИЕМ) ---
 @dp.callback_query(F.data == "menu_find")
 async def menu_find(callback: types.CallbackQuery, state: FSMContext):
     if not is_profile_created(callback.from_user.id):
@@ -1034,7 +1230,6 @@ async def skip_match(callback: types.CallbackQuery, state: FSMContext):
 
     await callback.answer()
 
-# --- СОГЛАСИЕ ---
 @dp.callback_query(F.data.startswith("accept_match_"))
 async def accept_match(callback: types.CallbackQuery, state: FSMContext):
     target_id = int(callback.data.replace("accept_match_", ""))
@@ -1142,7 +1337,6 @@ async def accept_match(callback: types.CallbackQuery, state: FSMContext):
 
     await callback.answer()
 
-# --- ПРОФИЛЬ ---
 @dp.callback_query(F.data == "menu_profile")
 async def menu_profile(callback: types.CallbackQuery, state: FSMContext):
     if not is_profile_created(callback.from_user.id):
@@ -1206,7 +1400,6 @@ async def back_to_menu(callback: types.CallbackQuery, state: FSMContext):
     await callback.message.answer("Возвращаемся в главное меню.", reply_markup=get_main_menu(callback.from_user.id))
     await callback.answer()
 
-# --- ВЕБ-СЕРВЕР ---
 async def handle(request):
     return web.Response(text="Афродита жива и работает!")
 
