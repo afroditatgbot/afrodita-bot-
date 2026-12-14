@@ -11,10 +11,13 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from aiohttp import web
 
 # ==========================================
-TOKEN = "9052563800:AAHCEU7SH2BOXreMarnWyky98UG6Cyj12Xc"
-DATABASE_URL ="postgresql://neondb_owner:npg_jwDPFV4dWGR3@ep-lingering-smoke-bek0qffa-pooler.c-9.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require"
-ADMIN_ID = 8875219736
-CHANNEL_LINK = "https://t.me/afrofita_bot_news" # Ссылка на канал
+TOKEN = os.getenv("TOKEN", "9052563800:AAHCEU7SH2BOXreMarnWyky98UG6Cyj12Xc")
+DATABASE_URL = os.getenv(
+    "DATABASE_URL",
+    "postgresql://neondb_owner:npg_jwDPFV4dWGR3@ep-lingering-smoke-bek0qffa-pooler.c-9.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require"
+)
+ADMIN_ID = int(os.getenv("ADMIN_ID", "8875219736"))
+MATCH_THRESHOLD = float(os.getenv("MATCH_THRESHOLD", "65.0"))
 # ==========================================
 
 logging.basicConfig(level=logging.INFO)
@@ -58,16 +61,16 @@ QUESTIONS = {
         "Мне важно слышать слова благодарности и восхищения от партнера."
     ],
     "block4": [
-        "Я почти всегда готов(а) к сексу, даже спонтанно.",
-        "Мне комфортно, если секс происходит 2-3 раза в неделю.",
-        "Для меня секс — это важная потребность, и если его нет неделю, я чувствую дискомфорт.",
+        "Я почти всегда готов(а) к близости, даже спонтанно.",
+        "Мне комфортно, если интимная близость происходит 2-3 раза в неделю.",
+        "Для меня близость — это важная потребность, и если ее нет неделю, я чувствую дискомфорт.",
         "Я открыт(а) к экспериментам в постели (игрушки, ролевые игры).",
-        "Я предпочитаю классический секс без извращений.",
-        "Мне интересен опыт с третьим человеком (ЖМЖ, МЖМ), если партнер будет не против.",
-        "Я считаю нормальным, если партнер смотрит порно и мастурбирует без меня.",
-        "Я готов(а) обсуждать свои сексуальные фантазии с партнером.",
+        "Мне ближе классический формат близости без сложных экспериментов.",
+        "Мне может быть интересен опыт с третьим человеком, если партнер будет полностью не против.",
+        "Я считаю нормальным, если партнер смотрит контент для взрослых наедине с собой.",
+        "Я готов(а) спокойно обсуждать свои фантазии и желания с партнером.",
         "Для меня измена — это абсолютное табу, без исключений.",
-        "Я считаю, что секс — это не главное в отношениях, важнее духовная близость."
+        "Я считаю, что секс — это не главное в отношениях, важнее душевная близость."
     ],
     "block5": [
         "В семье должен быть общий бюджет (все деньги в одной кассе).",
@@ -91,6 +94,15 @@ QUESTIONS = {
     ]
 }
 
+BLOCK_WEIGHTS = {
+    1: 0.12,
+    2: 0.22,
+    3: 0.15,
+    4: 0.18,
+    5: 0.21,
+    6: 0.12,
+}
+
 # --- ПУЛ ПОДКЛЮЧЕНИЙ ---
 db_pool = None
 
@@ -98,107 +110,232 @@ def get_conn():
     return db_pool.getconn()
 
 def release_conn(conn):
-    db_pool.putconn(conn)
+    if conn and db_pool:
+        try:
+            db_pool.putconn(conn)
+        except Exception as e:
+            logging.error(f"Ошибка возврата соединения в пул: {e}")
 
 def init_db():
     global db_pool
     db_pool = psycopg2.pool.SimpleConnectionPool(1, 20, DATABASE_URL)
 
+    question_cols = []
+    for b in range(1, 7):
+        for q in range(1, len(QUESTIONS[f"block{b}"]) + 1):
+            question_cols.append(f"b{b}q{q} TEXT")
+    question_cols_sql = ",\n            ".join(question_cols)
+
+    conn = None
+    try:
+        conn = get_conn()
+        with conn.cursor() as cur:
+            cur.execute(f"""
+                CREATE TABLE IF NOT EXISTS users (
+                    user_id BIGINT PRIMARY KEY,
+                    name TEXT,
+                    age TEXT,
+                    city TEXT,
+                    gender TEXT,
+                    orientation TEXT,
+                    photo_id TEXT,
+                    {question_cols_sql}
+                )
+            """)
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS matches (
+                    id SERIAL PRIMARY KEY,
+                    user1_id BIGINT NOT NULL,
+                    user2_id BIGINT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    UNIQUE (user1_id, user2_id)
+                )
+            """)
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS skipped_pairs (
+                    user_id BIGINT NOT NULL,
+                    skipped_user_id BIGINT NOT NULL,
+                    PRIMARY KEY (user_id, skipped_user_id)
+                )
+            """)
+        conn.commit()
+    except Exception as e:
+        if conn:
+            conn.rollback()
+        logging.error(f"Ошибка инициализации таблиц: {e}")
+        raise
+    finally:
+        release_conn(conn)
+
 def is_profile_created(user_id):
-    conn = get_conn()
-    cur = conn.cursor()
-    cur.execute("SELECT name FROM users WHERE user_id = %s", (user_id,))
-    user = cur.fetchone()
-    release_conn(conn)
-    return user is not None
+    conn = None
+    try:
+        conn = get_conn()
+        with conn.cursor() as cur:
+            cur.execute("SELECT name FROM users WHERE user_id = %s", (user_id,))
+            user = cur.fetchone()
+        return user is not None
+    finally:
+        release_conn(conn)
 
 def is_block_passed(user_id, block):
-    conn = get_conn()
-    cur = conn.cursor()
-    cur.execute(f"SELECT b{block}q1 FROM users WHERE user_id = %s", (user_id,))
-    row = cur.fetchone()
-    release_conn(conn)
-    return row is not None and row[0] is not None
+    conn = None
+    try:
+        conn = get_conn()
+        with conn.cursor() as cur:
+            cur.execute(f"SELECT b{block}q1 FROM users WHERE user_id = %s", (user_id,))
+            row = cur.fetchone()
+        return row is not None and row[0] is not None
+    finally:
+        release_conn(conn)
 
 def is_all_tests_passed(user_id):
-    conn = get_conn()
-    cur = conn.cursor()
-    cur.execute("""
-        SELECT b1q10, b2q10, b3q8, b4q10, b5q8, b6q8 
-        FROM users WHERE user_id = %s
-    """, (user_id,))
-    row = cur.fetchone()
-    release_conn(conn)
-    if not row:
+    conn = None
+    try:
+        conn = get_conn()
+        with conn.cursor() as cur:
+            cur.execute("""
+                SELECT b1q10, b2q10, b3q8, b4q10, b5q8, b6q8
+                FROM users WHERE user_id = %s
+            """, (user_id,))
+            row = cur.fetchone()
+        if not row:
+            return False
+        return all(val is not None for val in row)
+    finally:
+        release_conn(conn)
+
+def is_row_all_tests_passed(row_values):
+    if not row_values or len(row_values) < 54:
         return False
-    return all(val is not None for val in row)
+    key_indices = [9, 19, 27, 37, 45, 53]
+    return all(row_values[i] is not None for i in key_indices)
+
+def is_orientation_compatible(gender_a, orient_a, gender_b, orient_b):
+    if not gender_a or not orient_a or not gender_b or not orient_b:
+        return True
+
+    def attracted_to(g, o):
+        if o == "orient_bi":
+            return {"gender_male", "gender_female"}
+        if o == "orient_hetero":
+            return {"gender_female"} if g == "gender_male" else {"gender_male"}
+        if o == "orient_homo":
+            return {g}
+        return {"gender_male", "gender_female"}
+
+    return (gender_b in attracted_to(gender_a, orient_a)) and (gender_a in attracted_to(gender_b, orient_b))
 
 # --- УМНАЯ МАТЕМАТИКА ---
 def calculate_compatibility(block, ans1_list, ans2_list):
     scale = {"yes": 5, "rather_yes": 4, "neutral": 3, "rather_no": 2, "no": 1}
-    
+
     if block == 1:
         total = 0
         for i in range(10):
             try:
                 v1, v2 = scale[ans1_list[i]], scale[ans2_list[i]]
                 diff = abs(v1 - v2)
-                if diff == 0: total += 20
-                elif diff == 1: total += 60
-                elif diff >= 2: total += 100
-            except KeyError: pass
+                if diff == 0:
+                    total += 40
+                elif diff == 1:
+                    total += 80
+                elif diff == 2:
+                    total += 100
+                elif diff == 3:
+                    total += 70
+                else:
+                    total += 40
+            except (KeyError, TypeError):
+                total += 50
         return total / 10
 
     elif block == 2:
         def get_type(ans_list):
             anxiety = sum(scale[ans_list[i]] for i in range(5)) / 5
             avoidance = sum(scale[ans_list[i]] for i in range(5, 10)) / 5
-            if anxiety < 3 and avoidance < 3: return "secure"
-            elif anxiety >= 3 and avoidance < 3: return "anxious"
-            elif anxiety < 3 and avoidance >= 3: return "avoidant"
-            else: return "fearful"
-        
-        t1 = get_type(ans1_list)
-        t2 = get_type(ans2_list)
+            if anxiety < 3 and avoidance < 3:
+                return "secure"
+            elif anxiety >= 3 and avoidance < 3:
+                return "anxious"
+            elif anxiety < 3 and avoidance >= 3:
+                return "avoidant"
+            else:
+                return "fearful"
+
+        try:
+            t1 = get_type(ans1_list)
+            t2 = get_type(ans2_list)
+        except (KeyError, TypeError):
+            return 50
+
         matrix = {
-            ("secure", "secure"): 100, ("secure", "anxious"): 90,
-            ("secure", "avoidant"): 80, ("secure", "fearful"): 70,
-            ("anxious", "anxious"): 40, ("anxious", "avoidant"): 10,
-            ("anxious", "fearful"): 20, ("avoidant", "avoidant"): 30,
-            ("avoidant", "fearful"): 20, ("fearful", "fearful"): 10
+            ("secure", "secure"): 100,
+            ("anxious", "secure"): 90,
+            ("avoidant", "secure"): 80,
+            ("fearful", "secure"): 70,
+            ("anxious", "anxious"): 45,
+            ("anxious", "avoidant"): 15,
+            ("anxious", "fearful"): 25,
+            ("avoidant", "avoidant"): 35,
+            ("avoidant", "fearful"): 25,
+            ("fearful", "fearful"): 15,
         }
-        t1, t2 = sorted([t1, t2])
-        return matrix.get((t1, t2), 50)
+        pair = tuple(sorted([t1, t2]))
+        return matrix.get(pair, 50)
 
     elif block == 3:
         total = 0
         for i in range(8):
             try:
                 diff = abs(scale[ans1_list[i]] - scale[ans2_list[i]])
-                total += 100 - (diff * 25)
-            except KeyError: pass
+                total += max(0, 100 - (diff * 25))
+            except (KeyError, TypeError):
+                total += 50
         return total / 8
 
     elif block == 4:
-        if scale.get(ans1_list[8]) >= 4 and scale.get(ans2_list[8]) <= 2: return 0
-        if scale.get(ans1_list[5]) >= 4 and scale.get(ans2_list[5]) <= 2: return 0
+        try:
+            if scale.get(ans1_list[8], 0) >= 4 and scale.get(ans2_list[8], 0) <= 2:
+                return 0
+            if scale.get(ans2_list[8], 0) >= 4 and scale.get(ans1_list[8], 0) <= 2:
+                return 0
+        except (KeyError, TypeError):
+            pass
+
         total = 0
         for i in range(10):
             try:
                 diff = abs(scale[ans1_list[i]] - scale[ans2_list[i]])
-                total += 100 - (diff * 25)
-            except KeyError: pass
+                penalty = 15 if i == 5 else 25
+                total += max(0, 100 - (diff * penalty))
+            except (KeyError, TypeError):
+                total += 50
         return total / 10
 
     elif block == 5:
-        if scale.get(ans1_list[4]) >= 4 and scale.get(ans2_list[4]) <= 2: return 0
-        if scale.get(ans1_list[0]) >= 4 and scale.get(ans2_list[1]) >= 4: return 10
+        try:
+            if scale.get(ans1_list[4], 0) >= 4 and scale.get(ans2_list[4], 0) <= 2:
+                return 0
+            if scale.get(ans2_list[4], 0) >= 4 and scale.get(ans1_list[4], 0) <= 2:
+                return 0
+        except (KeyError, TypeError):
+            pass
+
         total = 0
         for i in range(8):
             try:
                 diff = abs(scale[ans1_list[i]] - scale[ans2_list[i]])
-                total += 100 - (diff * 25)
-            except KeyError: pass
+                total += max(0, 100 - (diff * 25))
+            except (KeyError, TypeError):
+                total += 50
+
+        try:
+            if scale.get(ans1_list[0], 0) >= 4 and scale.get(ans2_list[1], 0) >= 4:
+                total = max(0, total - 150)
+        except (KeyError, TypeError):
+            pass
+
         return total / 8
 
     elif block == 6:
@@ -206,130 +343,210 @@ def calculate_compatibility(block, ans1_list, ans2_list):
         for i in range(8):
             try:
                 diff = abs(scale[ans1_list[i]] - scale[ans2_list[i]])
-                total += 100 - (diff * 25)
-            except KeyError: pass
+                total += max(0, 100 - (diff * 25))
+            except (KeyError, TypeError):
+                total += 50
         return total / 8
-    
+
     return 50
 
-def find_best_match(user_id):
-    conn = get_conn()
-    cur = conn.cursor()
-    
-    cols = []
+def compute_weighted_score(me_blocks, other_blocks):
+    weighted_sum = 0.0
     for b in range(1, 7):
-        for q in range(1, len(QUESTIONS[f"block{b}"]) + 1):
-            cols.append(f"b{b}q{q}")
-    cols_str = ", ".join(cols)
-    
-    cur.execute(f"SELECT {cols_str} FROM users WHERE user_id = %s", (user_id,))
-    me = cur.fetchone()
-    if not me or me[0] is None:
-        release_conn(conn)
-        return None
-    
-    cur.execute(f"SELECT user_id, name, age, city, {cols_str} FROM users WHERE user_id != %s AND b1q1 IS NOT NULL", (user_id,))
-    others = cur.fetchall()
-    
-    best_match = None
-    best_score = 0
-    
-    me_blocks = {}
-    idx = 0
-    for b in range(1, 7):
-        me_blocks[b] = me[idx:idx+len(QUESTIONS[f"block{b}"])]
-        idx += len(QUESTIONS[f"block{b}"])
-    
-    for other in others:
-        other_blocks = {}
-        idx = 4
+        score_b = calculate_compatibility(b, me_blocks[b], other_blocks[b])
+        weighted_sum += score_b * BLOCK_WEIGHTS[b]
+    return weighted_sum
+
+def find_all_matches(user_id):
+    """Возвращает список всех подходящих кандидатов, отсортированный от самого высокого % совместимости к меньшему."""
+    conn = None
+    try:
+        conn = get_conn()
+        with conn.cursor() as cur:
+            cols = []
+            for b in range(1, 7):
+                for q in range(1, len(QUESTIONS[f"block{b}"]) + 1):
+                    cols.append(f"b{b}q{q}")
+            cols_str = ", ".join(cols)
+
+            cur.execute(f"SELECT gender, orientation, {cols_str} FROM users WHERE user_id = %s", (user_id,))
+            me = cur.fetchone()
+            if not me:
+                return []
+
+            my_gender, my_orient = me[0], me[1]
+            my_answers = me[2:]
+            if not is_row_all_tests_passed(my_answers):
+                return []
+
+            cur.execute(
+                f"SELECT user_id, name, age, city, gender, orientation, photo_id, {cols_str} FROM users WHERE user_id != %s",
+                (user_id,)
+            )
+            others = cur.fetchall()
+
+            cur.execute(
+                "SELECT user1_id, user2_id FROM matches WHERE user1_id = %s OR user2_id = %s",
+                (user_id, user_id)
+            )
+            matched_rows = cur.fetchall()
+            excluded_ids = set()
+            for u1, u2 in matched_rows:
+                excluded_ids.add(u2 if u1 == user_id else u1)
+
+            cur.execute("SELECT skipped_user_id FROM skipped_pairs WHERE user_id = %s", (user_id,))
+            for (sk_id,) in cur.fetchall():
+                excluded_ids.add(sk_id)
+
+        me_blocks = {}
+        idx = 0
         for b in range(1, 7):
-            other_blocks[b] = other[idx:idx+len(QUESTIONS[f"block{b}"])]
+            me_blocks[b] = my_answers[idx:idx + len(QUESTIONS[f"block{b}"])]
             idx += len(QUESTIONS[f"block{b}"])
-        
-        total_score = 0
-        for b in range(1, 7):
-            total_score += calculate_compatibility(b, me_blocks[b], other_blocks[b])
-        
-        avg_score = total_score / 6
-        
-        if avg_score >= 80 and avg_score > best_score:
-            best_score = avg_score
-            best_match = {"user_id": other[0], "name": other[1], "age": other[2], "city": other[3], "score": avg_score}
-            
-    release_conn(conn)
-    return best_match
+
+        candidates = []
+
+        for other in others:
+            other_id, other_name, other_age, other_city, other_gender, other_orient, other_photo = other[:7]
+            if other_id in excluded_ids:
+                continue
+
+            other_answers = other[7:]
+            if not is_row_all_tests_passed(other_answers):
+                continue
+
+            if not is_orientation_compatible(my_gender, my_orient, other_gender, other_orient):
+                continue
+
+            other_blocks = {}
+            idx = 0
+            for b in range(1, 7):
+                other_blocks[b] = other_answers[idx:idx + len(QUESTIONS[f"block{b}"])]
+                idx += len(QUESTIONS[f"block{b}"])
+
+            score = compute_weighted_score(me_blocks, other_blocks)
+
+            if score >= MATCH_THRESHOLD:
+                candidates.append({
+                    "user_id": other_id,
+                    "name": other_name,
+                    "age": other_age,
+                    "city": other_city,
+                    "photo_id": other_photo,
+                    "score": score
+                })
+
+        candidates.sort(key=lambda x: x["score"], reverse=True)
+        return candidates
+    finally:
+        release_conn(conn)
+
+def find_best_match(user_id):
+    matches_list = find_all_matches(user_id)
+    return matches_list[0] if matches_list else None
 
 # --- ЛИЧНАЯ СОВМЕСТИМОСТЬ С АДМИНОМ ---
 def check_compatibility_with_admin(target_id):
-    conn = get_conn()
-    cur = conn.cursor()
-    cols = []
-    for b in range(1, 7):
-        for q in range(1, len(QUESTIONS[f"block{b}"]) + 1):
-            cols.append(f"b{b}q{q}")
-    cols_str = ", ".join(cols)
-    
-    cur.execute(f"SELECT {cols_str} FROM users WHERE user_id = %s", (ADMIN_ID,))
-    admin_row = cur.fetchone()
-    
-    cur.execute(f"SELECT {cols_str} FROM users WHERE user_id = %s", (target_id,))
-    target_row = cur.fetchone()
-    release_conn(conn)
-    
-    if not admin_row or not target_row:
-        return None
-        
-    admin_blocks = {}
-    target_blocks = {}
-    idx = 0
-    for b in range(1, 7):
-        admin_blocks[b] = admin_row[idx:idx+len(QUESTIONS[f"block{b}"])]
-        target_blocks[b] = target_row[idx:idx+len(QUESTIONS[f"block{b}"])]
-        idx += len(QUESTIONS[f"block{b}"])
-        
-    total_score = 0
-    for b in range(1, 7):
-        total_score += calculate_compatibility(b, admin_blocks[b], target_blocks[b])
-        
-    return total_score / 6
+    conn = None
+    try:
+        conn = get_conn()
+        with conn.cursor() as cur:
+            cols = []
+            for b in range(1, 7):
+                for q in range(1, len(QUESTIONS[f"block{b}"]) + 1):
+                    cols.append(f"b{b}q{q}")
+            cols_str = ", ".join(cols)
+
+            cur.execute(f"SELECT {cols_str} FROM users WHERE user_id = %s", (ADMIN_ID,))
+            admin_row = cur.fetchone()
+
+            cur.execute(f"SELECT {cols_str} FROM users WHERE user_id = %s", (target_id,))
+            target_row = cur.fetchone()
+
+        if not admin_row or not target_row:
+            return None
+
+        admin_blocks = {}
+        target_blocks = {}
+        idx = 0
+        for b in range(1, 7):
+            admin_blocks[b] = admin_row[idx:idx + len(QUESTIONS[f"block{b}"])]
+            target_blocks[b] = target_row[idx:idx + len(QUESTIONS[f"block{b}"])]
+            idx += len(QUESTIONS[f"block{b}"])
+
+        return compute_weighted_score(admin_blocks, target_blocks)
+    finally:
+        release_conn(conn)
+
+async def send_candidate_card(target_message: types.Message, candidate: dict, position: int, total: int):
+    header = (
+        f"Я нашла для тебя подходящих людей: **{total}** 🌹\n"
+        f"Кандидат **#{position} из {total}** (по приоритету совместимости):\n\n"
+        f"Имя: {candidate['name']}\n"
+        f"Возраст: {candidate['age']}\n"
+        f"Город: {candidate['city']}\n\n"
+        f"Совместимость: **{candidate['score']:.0f}%**"
+    )
+    builder = InlineKeyboardBuilder()
+    builder.button(text="❤️ Хочу пообщаться", callback_data=f"accept_match_{candidate['user_id']}")
+    builder.button(text="⏭ Следующий", callback_data=f"skip_match_{candidate['user_id']}")
+    builder.button(text="⬅️ В меню", callback_data="back_to_menu")
+    builder.adjust(1)
+
+    if candidate.get("photo_id"):
+        await target_message.answer_photo(
+            photo=candidate["photo_id"],
+            caption=header,
+            parse_mode="Markdown",
+            reply_markup=builder.as_markup()
+        )
+    else:
+        await target_message.answer(header, parse_mode="Markdown", reply_markup=builder.as_markup())
 
 async def check_and_notify_match(user_id):
+    conn = None
     try:
-        match = find_best_match(user_id)
-        if not match:
+        candidates = find_all_matches(user_id)
+        if not candidates:
             return False
-        
-        conn = get_conn()
-        cur = conn.cursor()
-        
-        cur.execute("SELECT status FROM matches WHERE (user1_id = %s AND user2_id = %s) OR (user1_id = %s AND user2_id = %s)", (user_id, match['user_id'], match['user_id'], user_id))
-        existing = cur.fetchone()
-        if existing:
-            release_conn(conn)
-            return False
-            
-        cur.execute("INSERT INTO matches (user1_id, user2_id, status) VALUES (%s, %s, 'pending')", (user_id, match['user_id']))
-        conn.commit()
-        release_conn(conn)
-        
-        text = (f"Я нашла для тебя человека! 🌹\n\n"
-                f"Имя: {match['name']}\n"
-                f"Возраст: {match['age']}\n"
-                f"Город: {match['city']}\n\n"
-                f"Совместимость: {match['score']:.0f}%\n\n"
-                f"Хочешь посмотреть, кто это?")
-        
+
+        top_match = candidates[0]
+        total = len(candidates)
+
+        text = (
+            f"Я нашла для тебя подходящих людей: **{total}**! 🌹\n"
+            f"Начинаю с самого приоритетного (#1 из {total}):\n\n"
+            f"Имя: {top_match['name']}\n"
+            f"Возраст: {top_match['age']}\n"
+            f"Город: {top_match['city']}\n\n"
+            f"Совместимость: **{top_match['score']:.0f}%**\n\n"
+            f"Хочешь отправить запрос на общение?"
+        )
+
         builder = InlineKeyboardBuilder()
-        builder.button(text="❤️ Да, интересно", callback_data=f"accept_match_{match['user_id']}")
-        builder.button(text="❌ Нет, в меню", callback_data="back_to_menu")
+        builder.button(text="❤️ Хочу пообщаться", callback_data=f"accept_match_{top_match['user_id']}")
+        builder.button(text="⏭ Следующий", callback_data=f"skip_match_{top_match['user_id']}")
+        builder.button(text="❌ В меню", callback_data="back_to_menu")
         builder.adjust(1)
-        
-        await bot.send_message(user_id, text, reply_markup=builder.as_markup())
+
+        if top_match.get("photo_id"):
+            await bot.send_photo(
+                user_id,
+                photo=top_match["photo_id"],
+                caption=text,
+                parse_mode="Markdown",
+                reply_markup=builder.as_markup()
+            )
+        else:
+            await bot.send_message(user_id, text, parse_mode="Markdown", reply_markup=builder.as_markup())
         return True
     except Exception as e:
-        print(f"ОШИБКА В check_and_notify_match: {e}")
+        if conn:
+            conn.rollback()
+        logging.error(f"ОШИБКА В check_and_notify_match: {e}")
         return False
+    finally:
+        release_conn(conn)
 
 # --- СОСТОЯНИЯ ---
 class Form(StatesGroup):
@@ -339,17 +556,9 @@ class Form(StatesGroup):
     gender = State()
     orientation = State()
     photo = State()
-    edit_name = State()
-    edit_age = State()
-    edit_city = State()
-    edit_photo = State()
-    # Тесты
-    b1q1 = State(); b1q2 = State(); b1q3 = State(); b1q4 = State(); b1q5 = State(); b1q6 = State(); b1q7 = State(); b1q8 = State(); b1q9 = State(); b1q10 = State()
-    b2q1 = State(); b2q2 = State(); b2q3 = State(); b2q4 = State(); b2q5 = State(); b2q6 = State(); b2q7 = State(); b2q8 = State(); b2q9 = State(); b2q10 = State()
-    b3q1 = State(); b3q2 = State(); b3q3 = State(); b3q4 = State(); b3q5 = State(); b3q6 = State(); b3q7 = State(); b3q8 = State()
-    b4q1 = State(); b4q2 = State(); b4q3 = State(); b4q4 = State(); b4q5 = State(); b4q6 = State(); b4q7 = State(); b4q8 = State(); b4q9 = State(); b4q10 = State()
-    b5q1 = State(); b5q2 = State(); b5q3 = State(); b5q4 = State(); b5q5 = State(); b5q6 = State(); b5q7 = State(); b5q8 = State()
-    b6q1 = State(); b6q2 = State(); b6q3 = State(); b6q4 = State(); b6q5 = State(); b6q6 = State(); b6q7 = State(); b6q8 = State()
+    for b in range(1, 7):
+        for q in range(1, len(QUESTIONS[f"block{b}"]) + 1):
+            locals()[f"b{b}q{q}"] = State()
 
 # --- МЕНЮ ---
 def get_main_menu(user_id):
@@ -359,7 +568,6 @@ def get_main_menu(user_id):
         builder.button(text="🧠 Пройти тесты", callback_data="menu_tests")
     builder.button(text="🔍 Найти пару", callback_data="menu_find")
     builder.button(text="👤 Мой профиль", callback_data="menu_profile")
-    builder.button(text="📢 Новости", url=CHANNEL_LINK)
     builder.adjust(1)
     return builder.as_markup()
 
@@ -367,69 +575,65 @@ def get_main_menu(user_id):
 async def cmd_start(message: types.Message, state: FSMContext):
     await state.clear()
     if is_all_tests_passed(message.from_user.id):
-        welcome_text = f"С возвращением, {message.from_user.first_name}! 🌹\nЯ уже знаю о твоих тайнах, темпераменте и желаниях. Мы можем искать твою судьбу."
+        welcome_text = (
+            f"С возвращением, {message.from_user.first_name}! 🌹\n"
+            "Я уже знаю о твоих тайнах, темпераменте и желаниях. Мы можем искать твою судьбу."
+        )
     else:
         welcome_text = (
             f"Приветствую, {message.from_user.first_name}! 🌹\n"
             "Я — Афродита, богиня любви.\n\n"
             "Я не ищу тебе «кого-нибудь». Я ищу того самого человека, с которым твои душа и разум зазвучат в унисон.\n\n"
-            "🔮 Поиск требует времени. Возможно, твой человек ещё не зарегистрирован, но он уже на пути к тебе. Чтобы я начала поиски, заполни анкету и пройди тесты. Отвечай честно — я не терплю фальши."
+            "🔮 Поиск требует времени. Возможно, твой человек ещё не зарегистрирован, но он уже на пути к тебе. "
+            "Чтобы я начала поиски, заполни анкету и пройди тесты. Отвечай честно — я не терплю фальши."
         )
     await message.answer(welcome_text, reply_markup=get_main_menu(message.from_user.id))
 
 # --- АДМИН-ПАНЕЛЬ ---
-@dp.message(Command("peoplecheck"))
-async def cmd_peoplecheck(message: types.Message):
-    if message.from_user.id != ADMIN_ID:
-        await message.answer("У вас нет прав для этой команды. 🌹")
-        return
-
-    conn = get_conn()
-    cur = conn.cursor()
-    cur.execute("SELECT user_id, name, age, city, photo_id FROM users ORDER BY user_id LIMIT 1")
-    user = cur.fetchone()
-    release_conn(conn)
+async def send_user_card(target_message: types.Message, after_id: int | None = None):
+    conn = None
+    try:
+        conn = get_conn()
+        with conn.cursor() as cur:
+            if after_id is None:
+                cur.execute("SELECT user_id, name, age, city, photo_id FROM users ORDER BY user_id LIMIT 1")
+            else:
+                cur.execute(
+                    "SELECT user_id, name, age, city, photo_id FROM users WHERE user_id > %s ORDER BY user_id LIMIT 1",
+                    (after_id,)
+                )
+            user = cur.fetchone()
+    finally:
+        release_conn(conn)
 
     if not user:
-        await message.answer("В базе пока нет анкет.")
+        if after_id is None:
+            await target_message.answer("В базе пока нет анкет.")
+        else:
+            await target_message.answer("Это была последняя анкета. 🌹")
         return
 
     text = f"Анкета:\nИмя: {user[1]}\nВозраст: {user[2]}\nГород: {user[3]}"
     builder = InlineKeyboardBuilder()
     builder.button(text="📊 Посмотреть ответы", callback_data=f"admin_view_{user[0]}")
     builder.button(text="💘 Совместимость со мной", callback_data=f"admin_comp_{user[0]}")
-    builder.button(text="🔮 Пророчество", callback_data=f"admin_prophecy_{user[0]}")
     builder.button(text="❤️ Написать", url=f"tg://user?id={user[0]}")
     builder.button(text="🗑 Удалить", callback_data=f"admin_del_{user[0]}")
     builder.button(text="➡️ Далее", callback_data=f"next_user_{user[0]}")
     builder.button(text="⬅️ В меню", callback_data="back_to_menu")
-    builder.adjust(1, 1, 1, 1, 2, 1)
-    
-    if user[4]:
-        await message.answer_photo(photo=user[4], caption=text, reply_markup=builder.as_markup())
-    else:
-        await message.answer(text, reply_markup=builder.as_markup())
+    builder.adjust(1, 1, 1, 2, 1)
 
-@dp.callback_query(F.data.startswith("admin_prophecy_"))
-async def admin_prophecy(callback: types.CallbackQuery):
-    if callback.from_user.id != ADMIN_ID:
-        await callback.answer("Нет прав.", show_alert=True)
+    if user[4]:
+        await target_message.answer_photo(photo=user[4], caption=text, reply_markup=builder.as_markup())
+    else:
+        await target_message.answer(text, reply_markup=builder.as_markup())
+
+@dp.message(Command("peoplecheck"))
+async def cmd_peoplecheck(message: types.Message):
+    if message.from_user.id != ADMIN_ID:
+        await message.answer("У вас нет прав для этой команды. 🌹")
         return
-    
-    target_id = int(callback.data.replace("admin_prophecy_", ""))
-    prophecy_text = (
-        "🔮 **Пророчество от Афродиты**\n\n"
-        "Смертный, я вижу твою анкету. Но я чувствую фальшь. "
-        "Пожалуйста, поставь свое **настоящее фото** и укажи **настоящее имя**. "
-        "Я ищу для тебя реального человека, а не маску. "
-        "Только с честностью ты найдешь свою судьбу."
-    )
-    try:
-        await bot.send_message(target_id, prophecy_text, parse_mode="Markdown")
-        await callback.message.answer("✅ Пророчество отправлено.")
-    except Exception as e:
-        await callback.message.answer(f"❌ Не удалось отправить: {e}")
-    await callback.answer()
+    await send_user_card(message, after_id=None)
 
 @dp.callback_query(F.data.startswith("admin_view_"))
 async def admin_view_answers(callback: types.CallbackQuery):
@@ -438,27 +642,33 @@ async def admin_view_answers(callback: types.CallbackQuery):
         return
 
     target_id = int(callback.data.replace("admin_view_", ""))
-    conn = get_conn()
-    cur = conn.cursor()
-    
-    cols = []
-    for b in range(1, 7):
-        for q in range(1, len(QUESTIONS[f"block{b}"]) + 1):
-            cols.append(f"b{b}q{q}")
-    cols_str = ", ".join(cols)
-    
-    cur.execute(f"SELECT {cols_str} FROM users WHERE user_id = %s", (target_id,))
-    row = cur.fetchone()
-    release_conn(conn)
-    
+    conn = None
+    try:
+        conn = get_conn()
+        with conn.cursor() as cur:
+            cols = []
+            for b in range(1, 7):
+                for q in range(1, len(QUESTIONS[f"block{b}"]) + 1):
+                    cols.append(f"b{b}q{q}")
+            cols_str = ", ".join(cols)
+            cur.execute(f"SELECT {cols_str} FROM users WHERE user_id = %s", (target_id,))
+            row = cur.fetchone()
+    finally:
+        release_conn(conn)
+
     if not row:
         await callback.answer("Ошибка.", show_alert=True)
         return
 
-    scale_text = {"yes": "Согл", "rather_yes": "Скор.да", "neutral": "Нейтр", "rather_no": "Скор.нет", "no": "Нет"}
-    
+    scale_text = {
+        "yes": "Согл",
+        "rather_yes": "Скор.да",
+        "neutral": "Нейтр",
+        "rather_no": "Скор.нет",
+        "no": "Нет"
+    }
+
     text = f"📝 **Ответы пользователя {target_id}:**\n\n"
-    
     idx = 0
     for b in range(1, 7):
         text += f"**Блок {b}:**\n"
@@ -466,16 +676,17 @@ async def admin_view_answers(callback: types.CallbackQuery):
             ans = row[idx]
             ans_text = scale_text.get(ans, "—")
             text += f"{q+1}. {ans_text} | "
-            if (q+1) % 4 == 0: text += "\n"
+            if (q + 1) % 4 == 0:
+                text += "\n"
         text += "\n\n"
         idx += len(QUESTIONS[f"block{b}"])
 
     if len(text) > 4000:
         for i in range(0, len(text), 4000):
-            await callback.message.answer(text[i:i+4000], parse_mode="Markdown")
+            await callback.message.answer(text[i:i + 4000], parse_mode="Markdown")
     else:
         await callback.message.answer(text, parse_mode="Markdown")
-    
+
     await callback.answer()
 
 @dp.callback_query(F.data.startswith("admin_comp_"))
@@ -483,14 +694,14 @@ async def admin_comp_with_me(callback: types.CallbackQuery):
     if callback.from_user.id != ADMIN_ID:
         await callback.answer("Нет прав.", show_alert=True)
         return
-    
+
     target_id = int(callback.data.replace("admin_comp_", ""))
     score = check_compatibility_with_admin(target_id)
-    
+
     if score is None:
         await callback.answer("Недостаточно данных для расчета.", show_alert=True)
         return
-        
+
     await callback.message.answer(f"💘 Твоя совместимость с этим человеком: **{score:.0f}%**", parse_mode="Markdown")
     await callback.answer()
 
@@ -501,65 +712,61 @@ async def next_user(callback: types.CallbackQuery):
         return
 
     last_id = int(callback.data.replace("next_user_", ""))
-    
-    conn = get_conn()
-    cur = conn.cursor()
-    cur.execute("SELECT user_id, name, age, city, photo_id FROM users WHERE user_id > %s ORDER BY user_id LIMIT 1", (last_id,))
-    user = cur.fetchone()
-    release_conn(conn)
-
-    if not user:
-        await callback.message.answer("Это была последняя анкета. 🌹")
-        return
-
-    text = f"Анкета:\nИмя: {user[1]}\nВозраст: {user[2]}\nГород: {user[3]}"
-    builder = InlineKeyboardBuilder()
-    builder.button(text="📊 Посмотреть ответы", callback_data=f"admin_view_{user[0]}")
-    builder.button(text="💘 Совместимость со мной", callback_data=f"admin_comp_{user[0]}")
-    builder.button(text="🔮 Пророчество", callback_data=f"admin_prophecy_{user[0]}")
-    builder.button(text="❤️ Написать", url=f"tg://user?id={user[0]}")
-    builder.button(text="🗑 Удалить", callback_data=f"admin_del_{user[0]}")
-    builder.button(text="➡️ Далее", callback_data=f"next_user_{user[0]}")
-    builder.button(text="⬅️ В меню", callback_data="back_to_menu")
-    builder.adjust(1, 1, 1, 1, 2, 1)
-    
-    if user[4]:
-        await callback.message.answer_photo(photo=user[4], caption=text, reply_markup=builder.as_markup())
-    else:
-        await callback.message.answer(text, reply_markup=builder.as_markup())
+    await send_user_card(callback.message, after_id=last_id)
+    await callback.answer()
 
 @dp.callback_query(F.data.startswith("admin_del_"))
 async def admin_delete_user(callback: types.CallbackQuery):
     if callback.from_user.id != ADMIN_ID:
         await callback.answer("Нет прав.", show_alert=True)
         return
-    
+
     target_id = int(callback.data.replace("admin_del_", ""))
-    conn = get_conn()
-    cur = conn.cursor()
-    cur.execute("DELETE FROM users WHERE user_id = %s", (target_id,))
-    conn.commit()
-    release_conn(conn)
-    
-    await callback.message.edit_text(f"Анкета {target_id} успешно удалена. 🗑", reply_markup=None)
+    conn = None
+    try:
+        conn = get_conn()
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM users WHERE user_id = %s", (target_id,))
+            cur.execute("DELETE FROM matches WHERE user1_id = %s OR user2_id = %s", (target_id, target_id))
+            cur.execute("DELETE FROM skipped_pairs WHERE user_id = %s OR skipped_user_id = %s", (target_id, target_id))
+        conn.commit()
+    except Exception as e:
+        if conn:
+            conn.rollback()
+        logging.error(f"Ошибка удаления анкеты админом: {e}")
+        await callback.answer("Ошибка при удалении.", show_alert=True)
+        return
+    finally:
+        release_conn(conn)
+
+    await callback.message.answer(f"Анкета {target_id} успешно удалена. 🗑")
     await callback.answer("Удалено!")
-    await next_user(callback)
+    await send_user_card(callback.message, after_id=target_id)
 
 # --- СТАТИСТИКА ---
 @dp.message(Command("afroditainfo"))
 async def cmd_info(message: types.Message):
     if message.from_user.id != ADMIN_ID:
         return
-    conn = get_conn()
-    cur = conn.cursor()
-    cur.execute("SELECT COUNT(*) FROM users")
-    total_users = cur.fetchone()[0]
-    cur.execute("SELECT COUNT(*) FROM users WHERE b1q1 IS NOT NULL")
-    tested_users = cur.fetchone()[0]
-    cur.execute("SELECT COUNT(*) FROM matches WHERE status = 'both_yes'")
-    total_matches = cur.fetchone()[0]
-    release_conn(conn)
-    text = f"📊 **Статистика Афродиты:**\n\n👥 Всего анкет: {total_users}\n✅ Прошли все тесты: {tested_users}\n💞 Взаимных симпатий: {total_matches}"
+    conn = None
+    try:
+        conn = get_conn()
+        with conn.cursor() as cur:
+            cur.execute("SELECT COUNT(*) FROM users")
+            total_users = cur.fetchone()[0]
+            cur.execute("SELECT COUNT(*) FROM users WHERE b1q10 IS NOT NULL AND b2q10 IS NOT NULL AND b3q8 IS NOT NULL AND b4q10 IS NOT NULL AND b5q8 IS NOT NULL AND b6q8 IS NOT NULL")
+            tested_users = cur.fetchone()[0]
+            cur.execute("SELECT COUNT(*) FROM matches WHERE status = 'both_yes'")
+            total_matches = cur.fetchone()[0]
+    finally:
+        release_conn(conn)
+
+    text = (
+        f"📊 **Статистика Афродиты:**\n\n"
+        f"👥 Всего анкет: {total_users}\n"
+        f"✅ Прошли все тесты: {tested_users}\n"
+        f"💞 Взаимных симпатий: {total_matches}"
+    )
     await message.answer(text, parse_mode="Markdown")
 
 # --- АНКЕТА ---
@@ -612,116 +819,328 @@ async def process_gender(callback: types.CallbackQuery, state: FSMContext):
 @dp.callback_query(Form.orientation)
 async def process_orientation(callback: types.CallbackQuery, state: FSMContext):
     await state.update_data(orientation=callback.data)
-    await callback.message.edit_text(
-        "Отправь свое фото (одним сообщением с картинкой).\n\n"
-        "🔮 Пожалуйста, используй **настоящее фото и имя**. Я ищу для тебя реального человека, а не маску.",
-        parse_mode="Markdown"
-    )
+    await callback.message.edit_text("Отправь свое фото (одним сообщением с картинкой).")
     await state.set_state(Form.photo)
 
 @dp.message(Form.photo, F.photo)
 async def process_photo(message: types.Message, state: FSMContext):
     photo_id = message.photo[-1].file_id
     data = await state.get_data()
-    conn = get_conn()
-    cur = conn.cursor()
-    cur.execute(
-        "INSERT INTO users (user_id, name, age, city, gender, orientation, photo_id) VALUES (%s, %s, %s, %s, %s, %s, %s) ON CONFLICT (user_id) DO UPDATE SET name=EXCLUDED.name, age=EXCLUDED.age, city=EXCLUDED.city, gender=EXCLUDED.gender, orientation=EXCLUDED.orientation, photo_id=EXCLUDED.photo_id",
-        (message.from_user.id, data['name'], data['age'], data['city'], data['gender'], data['orientation'], photo_id)
-    )
-    conn.commit()
-    release_conn(conn)
-    
+    conn = None
+    try:
+        conn = get_conn()
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO users (user_id, name, age, city, gender, orientation, photo_id)
+                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT (user_id) DO UPDATE SET
+                    name = EXCLUDED.name,
+                    age = EXCLUDED.age,
+                    city = EXCLUDED.city,
+                    gender = EXCLUDED.gender,
+                    orientation = EXCLUDED.orientation,
+                    photo_id = EXCLUDED.photo_id
+                """,
+                (message.from_user.id, data['name'], data['age'], data['city'], data['gender'], data['orientation'], photo_id)
+            )
+        conn.commit()
+    except Exception as e:
+        if conn:
+            conn.rollback()
+        logging.error(f"Ошибка сохранения анкеты: {e}")
+        await message.answer("Не удалось сохранить анкету, попробуй ещё раз.")
+        return
+    finally:
+        release_conn(conn)
+
     await message.answer("Анкета с фото сохранена! Теперь можешь пройти тесты.", reply_markup=get_main_menu(message.from_user.id))
     await bot.send_message(ADMIN_ID, f"👤 **Новая анкета!**\nИмя: {data['name']}\nВозраст: {data['age']}\nГород: {data['city']}")
     await state.clear()
 
-# --- РЕДАКТИРОВАНИЕ АНКЕТЫ ---
-@dp.callback_query(F.data == "edit_profile")
-async def edit_profile(callback: types.CallbackQuery, state: FSMContext):
-    builder = InlineKeyboardBuilder()
-    builder.button(text="Имя", callback_data="edit_name")
-    builder.button(text="Возраст", callback_data="edit_age")
-    builder.button(text="Город", callback_data="edit_city")
-    builder.button(text="Фото", callback_data="edit_photo")
-    builder.button(text="⬅️ Назад", callback_data="back_to_menu")
-    builder.adjust(2, 2, 1)
-    await callback.message.answer("Что ты хочешь изменить?", reply_markup=builder.as_markup())
-    await callback.answer()
-
-@dp.callback_query(F.data == "edit_name")
-async def edit_name(callback: types.CallbackQuery, state: FSMContext):
-    await callback.message.answer("Введи новое имя:")
-    await state.set_state(Form.edit_name)
-    await callback.answer()
-
-@dp.message(Form.edit_name)
-async def process_edit_name(message: types.Message, state: FSMContext):
-    conn = get_conn()
-    cur = conn.cursor()
-    cur.execute("UPDATE users SET name = %s WHERE user_id = %s", (message.text, message.from_user.id))
-    conn.commit()
-    release_conn(conn)
-    await message.answer("Имя обновлено! 🌹", reply_markup=get_main_menu(message.from_user.id))
-    await state.clear()
-
-@dp.callback_query(F.data == "edit_age")
-async def edit_age(callback: types.CallbackQuery, state: FSMContext):
-    await callback.message.answer("Введи новый возраст:")
-    await state.set_state(Form.edit_age)
-    await callback.answer()
-
-@dp.message(Form.edit_age)
-async def process_edit_age(message: types.Message, state: FSMContext):
-    try:
-        age = int(message.text)
-        if age < 18:
-            await message.answer("Твое сердце еще слишком юно для этого бота. 🌹 Приходи, когда повзрослеешь (18+).")
-            await state.clear()
-            return
-    except:
-        await message.answer("Введи цифрами...")
+# --- ТЕСТЫ ---
+@dp.callback_query(F.data == "menu_tests")
+async def menu_tests(callback: types.CallbackQuery, state: FSMContext):
+    if not is_profile_created(callback.from_user.id):
+        await callback.message.answer("Сначала покажи мне себя, смертный. 🌹 Заполни анкету!", reply_markup=get_main_menu(callback.from_user.id))
+        await callback.answer()
         return
-    conn = get_conn()
-    cur = conn.cursor()
-    cur.execute("UPDATE users SET age = %s WHERE user_id = %s", (str(age), message.from_user.id))
-    conn.commit()
-    release_conn(conn)
-    await message.answer("Возраст обновлен! 🌹", reply_markup=get_main_menu(message.from_user.id))
-    await state.clear()
-
-@dp.callback_query(F.data == "edit_city")
-async def edit_city(callback: types.CallbackQuery, state: FSMContext):
-    await callback.message.answer("Введи новый город:")
-    await state.set_state(Form.edit_city)
+    if is_all_tests_passed(callback.from_user.id):
+        await callback.message.answer("Я уже знаю о твоем темпераменте, сексе, любимых хобби и ценностях. 🌹\nТесты нельзя проходить дважды.", reply_markup=get_main_menu(callback.from_user.id))
+        await callback.answer()
+        return
+    builder = InlineKeyboardBuilder()
+    block_names = {
+        1: "1. Темперамент",
+        2: "2. Привязанность",
+        3: "3. Языки любви",
+        4: "4. Секс",
+        5: "5. Ценности",
+        6: "6. Хобби"
+    }
+    has_available = False
+    for b in range(1, 7):
+        if not is_block_passed(callback.from_user.id, b):
+            builder.button(text=block_names[b], callback_data=f"start_b{b}")
+            has_available = True
+    if not has_available:
+        await callback.answer("Все тесты уже пройдены!", show_alert=True)
+        return
+    builder.adjust(2)
+    await callback.message.edit_text("Прежде чем я начну искать близкую тебе душу, ты должен рассказать мне о себе. С чего продолжим?", reply_markup=builder.as_markup())
     await callback.answer()
 
-@dp.message(Form.edit_city)
-async def process_edit_city(message: types.Message, state: FSMContext):
-    conn = get_conn()
-    cur = conn.cursor()
-    cur.execute("UPDATE users SET city = %s WHERE user_id = %s", (message.text, message.from_user.id))
-    conn.commit()
-    release_conn(conn)
-    await message.answer("Город обновлен! 🌹", reply_markup=get_main_menu(message.from_user.id))
-    await state.clear()
-
-@dp.callback_query(F.data == "edit_photo")
-async def edit_photo(callback: types.CallbackQuery, state: FSMContext):
-    await callback.message.answer("Отправь новое фото:")
-    await state.set_state(Form.edit_photo)
+@dp.callback_query(F.data.startswith("start_b"))
+async def start_block(callback: types.CallbackQuery, state: FSMContext):
+    block_num = int(callback.data.replace("start_b", ""))
+    if is_block_passed(callback.from_user.id, block_num):
+        await callback.answer("Ты уже проходил этот блок! Я всё помню. 🌹", show_alert=True)
+        return
+    await state.update_data(current_block=block_num, current_q=1)
+    await ask_question(callback.message, block_num, 1, state)
     await callback.answer()
 
-@dp.message(Form.edit_photo, F.photo)
-async def process_edit_photo(message: types.Message, state: FSMContext):
-    photo_id = message.photo[-1].file_id
-    conn = get_conn()
-    cur = conn.cursor()
-    cur.execute("UPDATE users SET photo_id = %s WHERE user_id = %s", (photo_id, message.from_user.id))
-    conn.commit()
-    release_conn(conn)
-    await message.answer("Фото обновлено! 🌹", reply_markup=get_main_menu(message.from_user.id))
-    await state.clear()
+async def ask_question(message: types.Message, block: int, q_num: int, state: FSMContext):
+    q_text = QUESTIONS[f"block{block}"][q_num - 1]
+    builder = InlineKeyboardBuilder()
+    builder.button(text="Согласен", callback_data="yes")
+    builder.button(text="Скорее да", callback_data="rather_yes")
+    builder.button(text="Нейтрально", callback_data="neutral")
+    builder.button(text="Скорее нет", callback_data="rather_no")
+    builder.button(text="Не согласен", callback_data="no")
+    builder.adjust(2)
+    await message.answer(f"Блок {block}, Вопрос {q_num}/{len(QUESTIONS[f'block{block}'])}:\n\n{q_text}", reply_markup=builder.as_markup())
+    await state.set_state(getattr(Form, f"b{block}q{q_num}"))
+
+@dp.callback_query(F.data.in_({"yes", "rather_yes", "neutral", "rather_no", "no"}))
+async def process_answer(callback: types.CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    block = data.get('current_block')
+    q_num = data.get('current_q')
+    if not block or not q_num:
+        await callback.answer("Ошибка. Начни тест заново.", show_alert=True)
+        return
+    col_name = f"b{block}q{q_num}"
+    await state.update_data(**{col_name: callback.data})
+    await callback.message.edit_text(f"Блок {block}, Вопрос {q_num}: Ответ принят ✅")
+    await callback.answer()
+    q_num += 1
+    await state.update_data(current_q=q_num)
+    total_q = len(QUESTIONS[f"block{block}"])
+    if q_num <= total_q:
+        await ask_question(callback.message, block, q_num, state)
+    else:
+        final_data = await state.get_data()
+        conn = None
+        try:
+            conn = get_conn()
+            with conn.cursor() as cur:
+                cols = ", ".join([f"b{block}q{i} = %s" for i in range(1, total_q + 1)])
+                values = [final_data.get(f"b{block}q{i}") for i in range(1, total_q + 1)]
+                values.append(callback.from_user.id)
+                cur.execute(f"UPDATE users SET {cols} WHERE user_id = %s", values)
+            conn.commit()
+        except Exception as e:
+            if conn:
+                conn.rollback()
+            logging.error(f"Ошибка сохранения ответов блока: {e}")
+            await callback.message.answer("Не удалось сохранить ответы блока, попробуй ещё раз.")
+            return
+        finally:
+            release_conn(conn)
+
+        if is_all_tests_passed(callback.from_user.id):
+            msg = "Блок пройден! 🎉 Это был последний блок. Теперь я знаю о тебе всё! Ищу пару..."
+            await callback.message.answer(msg)
+            found = await check_and_notify_match(callback.from_user.id)
+            if not found:
+                await callback.message.answer(
+                    f"Я просмотрела смертных, но пока не вижу достойного тебя. 🏛️\n"
+                    f"Не спеши. Возможно, твоя половинка еще не заполнила анкету. Я напишу тебе, как только кто-то появится (с совместимостью от {MATCH_THRESHOLD:.0f}%)."
+                )
+            await bot.send_message(ADMIN_ID, f"✅ **{callback.from_user.first_name}** прошел все тесты.")
+        else:
+            msg = f"Блок {block} пройден! 🌟 Можешь пройти следующий блок или искать пару."
+            await callback.message.answer(msg, reply_markup=get_main_menu(callback.from_user.id))
+        await state.clear()
+
+# --- ПОИСК ПАРЫ (ПО ПРИОРИТЕТУ С ЛИСТАНИЕМ) ---
+@dp.callback_query(F.data == "menu_find")
+async def menu_find(callback: types.CallbackQuery, state: FSMContext):
+    if not is_profile_created(callback.from_user.id):
+        await callback.message.answer("Сначала покажи мне себя, смертный. 🌹 Заполни анкету.", reply_markup=get_main_menu(callback.from_user.id))
+        await callback.answer()
+        return
+    if not is_all_tests_passed(callback.from_user.id):
+        await callback.message.answer("Ты не прошел все тесты! 🌹 Пройди оставшиеся блоки!", reply_markup=get_main_menu(callback.from_user.id))
+        await callback.answer()
+        return
+
+    msg = await callback.message.answer("Ищу подходящих тебе людей... 🔍")
+
+    try:
+        candidates = find_all_matches(callback.from_user.id)
+
+        if not candidates:
+            await msg.edit_text(
+                f"Я просмотрела смертных, но пока не вижу подходящих вариантов. 🏛️\n\n"
+                f"Не спеши. Возможно, твоя половинка еще не заполнила анкету. Я напишу тебе, как только кто-то появится (с совместимостью от {MATCH_THRESHOLD:.0f}%)."
+            )
+        else:
+            total = len(candidates)
+            top = candidates[0]
+            await msg.delete()
+            await send_candidate_card(callback.message, top, position=1, total=total)
+
+    except Exception as e:
+        logging.error(f"ОШИБКА ПОИСКА: {e}")
+        await msg.edit_text(
+            f"Я просмотрела смертных, но пока не вижу подходящих вариантов. 🏛️\n\n"
+            f"Не спеши. Возможно, твоя половинка еще не заполнила анкету. Я напишу тебе, как только кто-то появится (с совместимостью от {MATCH_THRESHOLD:.0f}%)."
+        )
+
+    await callback.answer()
+
+@dp.callback_query(F.data.startswith("skip_match_"))
+async def skip_match(callback: types.CallbackQuery, state: FSMContext):
+    skipped_id = int(callback.data.replace("skip_match_", ""))
+    user_id = callback.from_user.id
+    conn = None
+
+    try:
+        conn = get_conn()
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO skipped_pairs (user_id, skipped_user_id) VALUES (%s, %s) ON CONFLICT DO NOTHING",
+                (user_id, skipped_id)
+            )
+        conn.commit()
+    except Exception as e:
+        if conn:
+            conn.rollback()
+        logging.error(f"Ошибка при пролистывании кандидата: {e}")
+    finally:
+        release_conn(conn)
+
+    candidates = find_all_matches(user_id)
+    if not candidates:
+        await callback.message.answer(
+            "На этом пока всё — я показала тебе всех подходящих кандидатов. 🌹\n"
+            "Как появятся новые люди с подходящей совместимостью, я дам знать.",
+            reply_markup=get_main_menu(user_id)
+        )
+    else:
+        await send_candidate_card(callback.message, candidates[0], position=1, total=len(candidates))
+
+    await callback.answer()
+
+# --- СОГЛАСИЕ ---
+@dp.callback_query(F.data.startswith("accept_match_"))
+async def accept_match(callback: types.CallbackQuery, state: FSMContext):
+    target_id = int(callback.data.replace("accept_match_", ""))
+    user_id = callback.from_user.id
+    conn = None
+
+    try:
+        conn = get_conn()
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO matches (user1_id, user2_id, status) VALUES (%s, %s, 'pending') ON CONFLICT DO NOTHING",
+                (user_id, target_id)
+            )
+            cur.execute(
+                "SELECT user1_id, user2_id, status FROM matches WHERE (user1_id = %s AND user2_id = %s) OR (user1_id = %s AND user2_id = %s)",
+                (user_id, target_id, target_id, user_id)
+            )
+            match_row = cur.fetchone()
+            if not match_row:
+                await callback.answer("Ошибка: запрос не найден.", show_alert=True)
+                return
+
+            u1, u2, status = match_row
+            if status == 'both_yes':
+                await callback.message.answer("Вы уже нашли друг друга! Проверьте чат.")
+                return
+
+            if (u1 == user_id and status == 'pending') or (u2 == user_id and status == 'pending'):
+                new_status = 'user1_yes' if u1 == user_id else 'user2_yes'
+                cur.execute(
+                    "UPDATE matches SET status = %s WHERE (user1_id = %s AND user2_id = %s) OR (user1_id = %s AND user2_id = %s)",
+                    (new_status, user_id, target_id, target_id, user_id)
+                )
+                conn.commit()
+
+                builder = InlineKeyboardBuilder()
+                builder.button(text="❤️ Да, интересно", callback_data=f"accept_match_{user_id}")
+                builder.button(text="❌ Нет, в меню", callback_data="back_to_menu")
+
+                await bot.send_message(
+                    target_id,
+                    "У меня для тебя новость! 🌹 Я нашла человека, который очень подходит тебе. Хочешь посмотреть?",
+                    reply_markup=builder.as_markup()
+                )
+                await callback.message.answer("Отлично! Я отправила запрос. Ждем ответа.", reply_markup=get_main_menu(user_id))
+
+            elif (u1 == user_id and status == 'user2_yes') or (u2 == user_id and status == 'user1_yes'):
+                cur.execute(
+                    "UPDATE matches SET status = 'both_yes' WHERE (user1_id = %s AND user2_id = %s) OR (user1_id = %s AND user2_id = %s)",
+                    (user_id, target_id, target_id, user_id)
+                )
+                cur.execute("SELECT name, age, city, photo_id FROM users WHERE user_id = %s", (target_id,))
+                target_user = cur.fetchone()
+                cur.execute("SELECT name, age, city, photo_id FROM users WHERE user_id = %s", (user_id,))
+                current_user = cur.fetchone()
+                conn.commit()
+
+                if target_user:
+                    text = (
+                        f"УРА! Вы оба согласились! 🎉\n\n"
+                        f"Знакомься:\n"
+                        f"Имя: {target_user[0]}\n"
+                        f"Возраст: {target_user[1]}\n"
+                        f"Город: {target_user[2]}\n\n"
+                        f"Чтобы связаться, нажми на кнопку ниже."
+                    )
+                    builder = InlineKeyboardBuilder()
+                    builder.button(text="❤️ Написать", url=f"tg://user?id={target_id}")
+                    builder.adjust(1)
+                    if target_user[3]:
+                        await callback.message.answer_photo(photo=target_user[3], caption=text, reply_markup=builder.as_markup())
+                    else:
+                        await callback.message.answer(text, reply_markup=builder.as_markup())
+
+                if current_user:
+                    text1 = (
+                        f"УРА! Вы оба согласились! 🎉\n\n"
+                        f"Знакомься:\n"
+                        f"Имя: {current_user[0]}\n"
+                        f"Возраст: {current_user[1]}\n"
+                        f"Город: {current_user[2]}\n\n"
+                        f"Чтобы связаться, нажми на кнопку ниже."
+                    )
+                    builder1 = InlineKeyboardBuilder()
+                    builder1.button(text="❤️ Написать", url=f"tg://user?id={user_id}")
+                    builder1.adjust(1)
+                    if current_user[3]:
+                        await bot.send_photo(chat_id=target_id, photo=current_user[3], caption=text1, reply_markup=builder1.as_markup())
+                    else:
+                        await bot.send_message(chat_id=target_id, text=text1, reply_markup=builder1.as_markup())
+
+                name_target = target_user[0] if target_user else str(target_id)
+                name_current = current_user[0] if current_user else str(user_id)
+                await bot.send_message(ADMIN_ID, f"💞 **Взаимная симпатия!**\n{name_target} и {name_current} сошлись!")
+
+            else:
+                await callback.message.answer("Вы уже согласились! Проверьте чат.")
+    except Exception as e:
+        if conn:
+            conn.rollback()
+        logging.error(f"Ошибка при обработке согласия: {e}")
+        await callback.answer("Произошла ошибка, попробуйте позже.", show_alert=True)
+    finally:
+        release_conn(conn)
+
+    await callback.answer()
 
 # --- ПРОФИЛЬ ---
 @dp.callback_query(F.data == "menu_profile")
@@ -730,19 +1149,24 @@ async def menu_profile(callback: types.CallbackQuery, state: FSMContext):
         await callback.message.answer("У тебя пока нет профиля. Нажми «📝 Заполнить анкету»!", reply_markup=get_main_menu(callback.from_user.id))
         await callback.answer()
         return
-    conn = get_conn()
-    cur = conn.cursor()
-    cur.execute("SELECT name, age, city, photo_id FROM users WHERE user_id = %s", (callback.from_user.id,))
-    user = cur.fetchone()
-    release_conn(conn)
+    conn = None
+    try:
+        conn = get_conn()
+        with conn.cursor() as cur:
+            cur.execute("SELECT name, age, city, photo_id FROM users WHERE user_id = %s", (callback.from_user.id,))
+            user = cur.fetchone()
+    finally:
+        release_conn(conn)
+
     text = f"Твой профиль:\nИмя: {user[0]}\nВозраст: {user[1]}\nГород: {user[2]}"
     builder = InlineKeyboardBuilder()
-    builder.button(text="✏️ Изменить данные", callback_data="edit_profile")
     builder.button(text="🗑 Удалить анкету", callback_data="delete_profile")
     builder.button(text="⬅️ Назад в меню", callback_data="back_to_menu")
     builder.adjust(1)
-    if user[3]: await callback.message.answer_photo(photo=user[3], caption=text, reply_markup=builder.as_markup())
-    else: await callback.message.answer(text, reply_markup=builder.as_markup())
+    if user[3]:
+        await callback.message.answer_photo(photo=user[3], caption=text, reply_markup=builder.as_markup())
+    else:
+        await callback.message.answer(text, reply_markup=builder.as_markup())
     await callback.answer()
 
 @dp.callback_query(F.data == "delete_profile")
@@ -757,11 +1181,23 @@ async def confirm_delete(callback: types.CallbackQuery, state: FSMContext):
 
 @dp.callback_query(F.data == "confirm_delete_yes")
 async def delete_profile(callback: types.CallbackQuery, state: FSMContext):
-    conn = get_conn()
-    cur = conn.cursor()
-    cur.execute("DELETE FROM users WHERE user_id = %s", (callback.from_user.id,))
-    conn.commit()
-    release_conn(conn)
+    conn = None
+    try:
+        conn = get_conn()
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM users WHERE user_id = %s", (callback.from_user.id,))
+            cur.execute("DELETE FROM matches WHERE user1_id = %s OR user2_id = %s", (callback.from_user.id, callback.from_user.id))
+            cur.execute("DELETE FROM skipped_pairs WHERE user_id = %s OR skipped_user_id = %s", (callback.from_user.id, callback.from_user.id))
+        conn.commit()
+    except Exception as e:
+        if conn:
+            conn.rollback()
+        logging.error(f"Ошибка удаления профиля: {e}")
+        await callback.answer("Ошибка при удалении.", show_alert=True)
+        return
+    finally:
+        release_conn(conn)
+
     await callback.message.answer("Твоя анкета и все ответы удалены. 🌹")
     await callback.answer()
 
