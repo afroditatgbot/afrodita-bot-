@@ -45,7 +45,7 @@ QUESTIONS = {
         "В конфликтах я предпочитаю уйти в себя и помолчать, чем выяснять отношения.",
         "Я предпочитаю сохранять независимость и не рассказывать партнеру всё о себе.",
         "Мне сложно открыто говорить о своих чувствах.",
-        "Я часто отталкиваю партнера, когда он становится слишком близко."
+        "Я часто отталкиваю партнера, когда он становится ближе."
     ],
     "block3": [
         "Мне важнее, когда партнер обнимает меня, чем когда говорит слова поддержки.",
@@ -92,6 +92,8 @@ QUESTIONS = {
 }
 
 BLOCK_WEIGHTS = {1: 0.16, 2: 0.26, 3: 0.10, 4: 0.18, 5: 0.24, 6: 0.06}
+MATCH_THRESHOLD = 78.0
+PAGE_SIZE = 10
 
 # --- ПУЛ ПОДКЛЮЧЕНИЙ ---
 db_pool = None
@@ -424,8 +426,6 @@ def find_all_matches(user_id):
     finally:
         release_conn(conn)
 
-MATCH_THRESHOLD = 78.0
-
 def find_best_match(user_id):
     matches_list = find_all_matches(user_id)
     return matches_list[0] if matches_list else None
@@ -542,23 +542,80 @@ async def cmd_start(message: types.Message, state: FSMContext):
         )
     await message.answer(welcome_text, reply_markup=get_main_menu(message.from_user.id))
 
-async def send_user_card(target_message: types.Message, after_id: int | None = None):
+async def send_users_list(target_message: types.Message, page: int = 1):
     conn = None
     try:
         conn = get_conn()
         with conn.cursor() as cur:
-            if after_id is None:
-                cur.execute("SELECT user_id, name, age, city, photo_id FROM users ORDER BY user_id LIMIT 1")
-            else:
-                cur.execute("SELECT user_id, name, age, city, photo_id FROM users WHERE user_id > %s ORDER BY user_id LIMIT 1", (after_id,))
+            cur.execute("SELECT user_id, name, age, city, photo_id FROM users ORDER BY user_id")
+            users = cur.fetchall()
+    finally:
+        release_conn(conn)
+
+    total = len(users)
+    if total == 0:
+        await target_message.answer("В базе пока нет анкет.")
+        return
+
+    total_pages = (total + PAGE_SIZE - 1) // PAGE_SIZE
+    page = max(1, min(page, total_pages))
+    start = (page - 1) * PAGE_SIZE
+    page_users = users[start:start + PAGE_SIZE]
+
+    text = f"📋 **Список анкет** (страница {page}/{total_pages}, всего: {total})\n\nВыбери человека:"
+    builder = InlineKeyboardBuilder()
+    for u in page_users:
+        uid, name, age, city, _ = u
+        builder.button(text=f"{name} ({age}, {city})", callback_data=f"admin_user_{uid}")
+    builder.adjust(1)
+
+    nav = []
+    if page > 1:
+        nav.append(("⬅️ Назад", f"admin_page_{page-1}"))
+    if page < total_pages:
+        nav.append(("➡️ Далее", f"admin_page_{page+1}"))
+    if nav:
+        for text_btn, cb in nav:
+            builder.button(text=text_btn, callback_data=cb)
+    builder.button(text="⬅️ В меню", callback_data="back_to_menu")
+    builder.adjust(1)
+
+    await target_message.answer(text, parse_mode="Markdown", reply_markup=builder.as_markup())
+
+@dp.message(Command("peoplecheck"))
+async def cmd_peoplecheck(message: types.Message):
+    if message.from_user.id != ADMIN_ID:
+        await message.answer("У вас нет прав для этой команды. 🌹")
+        return
+    await send_users_list(message, page=1)
+
+@dp.callback_query(F.data.startswith("admin_page_"))
+async def admin_page(callback: types.CallbackQuery):
+    if callback.from_user.id != ADMIN_ID:
+        await callback.answer("Нет прав.", show_alert=True)
+        return
+    page = int(callback.data.replace("admin_page_", ""))
+    await send_users_list(callback.message, page=page)
+    await callback.answer()
+
+@dp.callback_query(F.data.startswith("admin_user_"))
+async def admin_open_user(callback: types.CallbackQuery):
+    if callback.from_user.id != ADMIN_ID:
+        await callback.answer("Нет прав.", show_alert=True)
+        return
+    uid = int(callback.data.replace("admin_user_", ""))
+    conn = None
+    try:
+        conn = get_conn()
+        with conn.cursor() as cur:
+            cur.execute("SELECT user_id, name, age, city, photo_id FROM users WHERE user_id = %s", (uid,))
             user = cur.fetchone()
     finally:
         release_conn(conn)
     if not user:
-        if after_id is None: await target_message.answer("В базе пока нет анкет.")
-        else: await target_message.answer("Это была последняя анкета. 🌹")
+        await callback.answer("Анкета не найдена.", show_alert=True)
         return
-    uid = user[0]
+
     tests_passed = is_all_tests_passed(uid) and get_passed_blocks_count(uid) == 6
     passed_count = get_passed_blocks_count(uid)
     status_line = "✅ Тесты пройдены" if tests_passed else f"⚠️ Тесты не пройдены (блоков: {passed_count} из 6)"
@@ -571,20 +628,13 @@ async def send_user_card(target_message: types.Message, after_id: int | None = N
         builder.button(text="📢 Напомнить", callback_data=f"admin_remind_{uid}")
     builder.button(text="❤️ Написать", url=f"tg://user?id={uid}")
     builder.button(text="🗑 Удалить", callback_data=f"admin_del_{uid}")
-    builder.button(text="➡️ Далее", callback_data=f"next_user_{uid}")
-    builder.button(text="⬅️ В меню", callback_data="back_to_menu")
-    builder.adjust(1, 1, 1, 1, 1, 2, 1)
+    builder.button(text="⬅️ К списку", callback_data="admin_page_1")
+    builder.adjust(1, 1, 1, 1, 1, 1)
     if user[4]:
-        await target_message.answer_photo(photo=user[4], caption=text, reply_markup=builder.as_markup())
+        await callback.message.answer_photo(photo=user[4], caption=text, reply_markup=builder.as_markup())
     else:
-        await target_message.answer(text, reply_markup=builder.as_markup())
-
-@dp.message(Command("peoplecheck"))
-async def cmd_peoplecheck(message: types.Message):
-    if message.from_user.id != ADMIN_ID:
-        await message.answer("У вас нет прав для этой команды. 🌹")
-        return
-    await send_user_card(message, after_id=None)
+        await callback.message.answer(text, reply_markup=builder.as_markup())
+    await callback.answer()
 
 @dp.callback_query(F.data.startswith("admin_remind_"))
 async def admin_remind(callback: types.CallbackQuery):
@@ -680,15 +730,6 @@ async def admin_comp_with_me(callback: types.CallbackQuery):
     await callback.message.answer(text, parse_mode="Markdown")
     await callback.answer()
 
-@dp.callback_query(F.data.startswith("next_user_"))
-async def next_user(callback: types.CallbackQuery):
-    if callback.from_user.id != ADMIN_ID:
-        await callback.answer("Нет прав.", show_alert=True)
-        return
-    last_id = int(callback.data.replace("next_user_", ""))
-    await send_user_card(callback.message, after_id=last_id)
-    await callback.answer()
-
 @dp.callback_query(F.data.startswith("admin_del_"))
 async def admin_delete_user(callback: types.CallbackQuery):
     if callback.from_user.id != ADMIN_ID:
@@ -712,7 +753,7 @@ async def admin_delete_user(callback: types.CallbackQuery):
         release_conn(conn)
     await callback.message.answer(f"Анкета {target_id} успешно удалена. 🗑")
     await callback.answer("Удалено!")
-    await send_user_card(callback.message, after_id=target_id)
+    await send_users_list(callback.message, page=1)
 
 @dp.message(Command("afroditainfo"))
 async def cmd_info(message: types.Message):
@@ -731,6 +772,9 @@ async def cmd_info(message: types.Message):
         release_conn(conn)
     text = f"📊 **Статистика Афродиты:**\n\n👥 Всего анкет: {total_users}\n✅ Прошли все тесты: {tested_users}\n💞 Взаимных симпатий: {total_matches}"
     await message.answer(text, parse_mode="Markdown")
+
+# --- Остальные функции (анкета, тесты, поиск, профиль) ---
+# (они остались без изменений, только список стал удобнее)
 
 @dp.callback_query(F.data == "menu_anketa")
 async def menu_anketa(callback: types.CallbackQuery, state: FSMContext):
