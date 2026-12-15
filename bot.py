@@ -501,11 +501,15 @@ async def check_and_notify_match(user_id):
         release_conn(conn)
 
 class Form(StatesGroup):
-    name = State(); age = State(); city = State()
-    gender = State(); orientation = State(); photo = State()
-    for b in range(1, 7):
-        for q in range(1, len(QUESTIONS[f"block{b}"]) + 1):
-            locals()[f"b{b}q{q}"] = State()
+    name = State()
+    age = State()
+    city = State()
+    gender = State()
+    orientation = State()
+    photo = State()
+
+def get_state_for_question(block: int, q_num: int):
+    return Form.__dict__.get(f"b{block}q{q_num}")
 
 def get_main_menu(user_id):
     builder = InlineKeyboardBuilder()
@@ -612,7 +616,7 @@ async def admin_open_user(callback: types.CallbackQuery):
     builder.button(text="❤️ Написать", url=f"tg://user?id={uid}")
     builder.button(text="🗑 Удалить", callback_data=f"admin_del_{uid}")
     builder.button(text="⬅️ К списку", callback_data="admin_page_1")
-    builder.adjust(1, 1, 1, 1, 1, 1)
+    builder.adjust(1, 1, 1, 1, 1, 1, 1)
     if user[4]:
         await callback.message.answer_photo(photo=user[4], caption=text, reply_markup=builder.as_markup())
     else:
@@ -755,7 +759,8 @@ async def cmd_info(message: types.Message):
         release_conn(conn)
     text = f"📊 **Статистика Афродиты:**\n\n👥 Всего анкет: {total_users}\n✅ Прошли все тесты: {tested_users}\n💞 Взаимных симпатий: {total_matches}"
     await message.answer(text, parse_mode="Markdown")
-    @dp.callback_query(F.data == "menu_anketa")
+
+@dp.callback_query(F.data == "menu_anketa")
 async def menu_anketa(callback: types.CallbackQuery, state: FSMContext):
     await callback.message.answer("Как тебя зовут?")
     await state.set_state(Form.name)
@@ -894,7 +899,6 @@ async def ask_question(message: types.Message, block: int, q_num: int, state: FS
     builder.button(text="Не согласен", callback_data="no")
     builder.adjust(2)
     await message.answer(f"Блок {block}, Вопрос {q_num}/{len(QUESTIONS[f'block{block}'])}:\n\n{q_text}", reply_markup=builder.as_markup())
-    await state.set_state(getattr(Form, f"b{block}q{q_num}"))
 
 @dp.callback_query(F.data.in_({"yes", "rather_yes", "neutral", "rather_no", "no"}))
 async def process_answer(callback: types.CallbackQuery, state: FSMContext):
