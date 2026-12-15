@@ -15,13 +15,14 @@ TOKEN = "9052563800:AAHCEU7SH2BOXreMarnWyky98UG6Cyj12Xc"
 DATABASE_URL = "postgresql://neondb_owner:npg_jwDPFV4dWGR3@ep-lingering-smoke-bek0qffa-pooler.c-9.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require"
 ADMIN_ID = 8875219736
 CHANNEL_LINK = "https://t.me/afrofita_bot_news"
+MATCH_THRESHOLD = 78.0
+PAGE_SIZE = 10
 # ==========================================
 
 logging.basicConfig(level=logging.INFO)
 bot = Bot(token=TOKEN)
 dp = Dispatcher()
 
-# --- ВОПРОСЫ (54 штуки) ---
 QUESTIONS = {
     "block1": [
         "Я легко завожу новые знакомства и чувствую себя комфортно в шумных компаниях.",
@@ -92,10 +93,9 @@ QUESTIONS = {
 }
 
 BLOCK_WEIGHTS = {1: 0.16, 2: 0.26, 3: 0.10, 4: 0.18, 5: 0.24, 6: 0.06}
-MATCH_THRESHOLD = 78.0
-PAGE_SIZE = 10
+BLOCK_TITLES = {1: "Темперамент", 2: "Привязанность", 3: "Языки любви", 4: "Близость", 5: "Ценности", 6: "Досуг"}
+SCALE = {"yes": 5, "rather_yes": 4, "neutral": 3, "rather_no": 2, "no": 1}
 
-# --- ПУЛ ПОДКЛЮЧЕНИЙ ---
 db_pool = None
 
 def get_conn():
@@ -204,9 +204,6 @@ def is_orientation_compatible(gender_a, orient_a, gender_b, orient_b):
         if o == "orient_homo": return {g}
         return {"gender_male", "gender_female"}
     return (gender_b in attracted_to(gender_a, orient_a)) and (gender_a in attracted_to(gender_b, orient_b))
-
-SCALE = {"yes": 5, "rather_yes": 4, "neutral": 3, "rather_no": 2, "no": 1}
-BLOCK_TITLES = {1: "Темперамент", 2: "Привязанность", 3: "Языки любви", 4: "Близость", 5: "Ценности", 6: "Досуг"}
 
 def _clamp(v): return 0.0 if v < 0 else (100.0 if v > 100 else float(v))
 def _nums(a): return [SCALE.get(x) for x in a]
@@ -351,10 +348,7 @@ def compute_match(me_blocks, other_blocks):
     intimacy, intimacy_flags = score_block_intimacy(*numbered[4])
     values, value_flags = score_block_values(*numbered[5])
     hobbies, hobby_flags = score_block_hobbies(*numbered[6])
-    blocks = {
-        1: temperament, 2: attachment, 3: score_block_love(*numbered[3]),
-        4: intimacy, 5: values, 6: hobbies,
-    }
+    blocks = {1: temperament, 2: attachment, 3: score_block_love(*numbered[3]), 4: intimacy, 5: values, 6: hobbies}
     total = sum(blocks[b] * BLOCK_WEIGHTS[b] for b in range(1, 7))
     if attachment_flags["trap"]: total *= 0.72
     if temp_flags["both_neurotic"]: total *= 0.82
@@ -416,11 +410,7 @@ def find_all_matches(user_id):
             detail = compute_match(me_blocks, other_blocks)
             score = detail["score"]
             if score >= MATCH_THRESHOLD:
-                candidates.append({
-                    "user_id": other_id, "name": other_name, "age": other_age,
-                    "city": other_city, "photo_id": other_photo, "score": score,
-                    "blocks": detail["blocks"],
-                })
+                candidates.append({"user_id": other_id, "name": other_name, "age": other_age, "city": other_city, "photo_id": other_photo, "score": score, "blocks": detail["blocks"]})
         candidates.sort(key=lambda x: x["score"], reverse=True)
         return candidates
     finally:
@@ -551,35 +541,27 @@ async def send_users_list(target_message: types.Message, page: int = 1):
             users = cur.fetchall()
     finally:
         release_conn(conn)
-
     total = len(users)
     if total == 0:
         await target_message.answer("В базе пока нет анкет.")
         return
-
     total_pages = (total + PAGE_SIZE - 1) // PAGE_SIZE
     page = max(1, min(page, total_pages))
     start = (page - 1) * PAGE_SIZE
     page_users = users[start:start + PAGE_SIZE]
-
     text = f"📋 **Список анкет** (страница {page}/{total_pages}, всего: {total})\n\nВыбери человека:"
     builder = InlineKeyboardBuilder()
     for u in page_users:
         uid, name, age, city, _ = u
         builder.button(text=f"{name} ({age}, {city})", callback_data=f"admin_user_{uid}")
     builder.adjust(1)
-
     nav = []
-    if page > 1:
-        nav.append(("⬅️ Назад", f"admin_page_{page-1}"))
-    if page < total_pages:
-        nav.append(("➡️ Далее", f"admin_page_{page+1}"))
-    if nav:
-        for text_btn, cb in nav:
-            builder.button(text=text_btn, callback_data=cb)
+    if page > 1: nav.append(("⬅️ Назад", f"admin_page_{page-1}"))
+    if page < total_pages: nav.append(("➡️ Далее", f"admin_page_{page+1}"))
+    for text_btn, cb in nav:
+        builder.button(text=text_btn, callback_data=cb)
     builder.button(text="⬅️ В меню", callback_data="back_to_menu")
     builder.adjust(1)
-
     await target_message.answer(text, parse_mode="Markdown", reply_markup=builder.as_markup())
 
 @dp.message(Command("peoplecheck"))
@@ -615,7 +597,6 @@ async def admin_open_user(callback: types.CallbackQuery):
     if not user:
         await callback.answer("Анкета не найдена.", show_alert=True)
         return
-
     tests_passed = is_all_tests_passed(uid) and get_passed_blocks_count(uid) == 6
     passed_count = get_passed_blocks_count(uid)
     status_line = "✅ Тесты пройдены" if tests_passed else f"⚠️ Тесты не пройдены (блоков: {passed_count} из 6)"
@@ -772,10 +753,6 @@ async def cmd_info(message: types.Message):
         release_conn(conn)
     text = f"📊 **Статистика Афродиты:**\n\n👥 Всего анкет: {total_users}\n✅ Прошли все тесты: {tested_users}\n💞 Взаимных симпатий: {total_matches}"
     await message.answer(text, parse_mode="Markdown")
-
-# --- Остальные функции (анкета, тесты, поиск, профиль) ---
-# (они остались без изменений, только список стал удобнее)
-
 @dp.callback_query(F.data == "menu_anketa")
 async def menu_anketa(callback: types.CallbackQuery, state: FSMContext):
     await callback.message.answer("Как тебя зовут?")
@@ -876,6 +853,25 @@ async def menu_tests(callback: types.CallbackQuery, state: FSMContext):
     await callback.message.edit_text("Прежде чем я начну искать близкую тебе душу, ты должен рассказать мне о себе. С чего продолжим?", reply_markup=builder.as_markup())
     await callback.answer()
 
+@dp.callback_query(F.data == "continue_tests")
+async def continue_tests(callback: types.CallbackQuery, state: FSMContext):
+    if is_all_tests_passed(callback.from_user.id):
+        await callback.answer("Все тесты уже пройдены!", show_alert=True)
+        return
+    builder = InlineKeyboardBuilder()
+    block_names = {1: "1. Темперамент", 2: "2. Привязанность", 3: "3. Языки любви", 4: "4. Секс", 5: "5. Ценности", 6: "6. Хобби"}
+    has_available = False
+    for b in range(1, 7):
+        if not is_block_passed(callback.from_user.id, b):
+            builder.button(text=block_names[b], callback_data=f"start_b{b}")
+            has_available = True
+    if not has_available:
+        await callback.answer("Все тесты уже пройдены!", show_alert=True)
+        return
+    builder.adjust(2)
+    await callback.message.answer("Выбери следующий блок тестов:", reply_markup=builder.as_markup())
+    await callback.answer()
+
 @dp.callback_query(F.data.startswith("start_b"))
 async def start_block(callback: types.CallbackQuery, state: FSMContext):
     block_num = int(callback.data.replace("start_b", ""))
@@ -944,8 +940,14 @@ async def process_answer(callback: types.CallbackQuery, state: FSMContext):
                 )
             await bot.send_message(ADMIN_ID, f"✅ **{callback.from_user.first_name}** прошел все тесты.")
         else:
-            msg = f"Блок {block} пройден! 🌟 Можешь пройти следующий блок или искать пару."
-            await callback.message.answer(msg, reply_markup=get_main_menu(callback.from_user.id))
+            builder = InlineKeyboardBuilder()
+            builder.button(text="🧠 Продолжить тест", callback_data="continue_tests")
+            builder.button(text="⬅️ В меню", callback_data="back_to_menu")
+            builder.adjust(1)
+            await callback.message.answer(
+                f"Блок {block} пройден! 🌟 Осталось ещё блоков: {6 - get_passed_blocks_count(callback.from_user.id)}. Продолжим?",
+                reply_markup=builder.as_markup()
+            )
         await state.clear()
 
 @dp.callback_query(F.data == "menu_find")
