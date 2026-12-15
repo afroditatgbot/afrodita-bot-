@@ -691,7 +691,8 @@ async def cmd_start(message: types.Message, state: FSMContext):
             "🔮 Поиск требует времени. Возможно, твой человек ещё не зарегистрирован, но он уже на пути к тебе. Чтобы я начала поиски, заполни анкету и пройди тесты. Отвечай честно — я не терплю фальши."
         )
     await message.answer(welcome_text, reply_markup=get_main_menu(message.from_user.id))
-    async def send_users_list(target_message: types.Message, page: int = 1):
+
+async def send_users_list(target_message: types.Message, page: int = 1):
     conn = None
     try:
         conn = get_conn()
