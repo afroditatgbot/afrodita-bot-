@@ -577,6 +577,43 @@ async def cmd_peoplecheck(message: types.Message):
         return
     await send_users_list(message, page=1)
 
+@dp.message(Command("match", "matches"))
+async def cmd_match_list(message: types.Message):
+    if message.from_user.id != ADMIN_ID:
+        await message.answer("У вас нет прав для этой команды. 🌹")
+        return
+    conn = None
+    try:
+        conn = get_conn()
+        with conn.cursor() as cur:
+            cur.execute("""
+                SELECT m.user1_id, m.user2_id, u1.name, u1.age, u1.city, u2.name, u2.age, u2.city
+                FROM matches m
+                LEFT JOIN users u1 ON m.user1_id = u1.user_id
+                LEFT JOIN users u2 ON m.user2_id = u2.user_id
+                WHERE m.status = 'both_yes'
+                ORDER BY m.id DESC
+            """)
+            rows = cur.fetchall()
+    finally:
+        release_conn(conn)
+    if not rows:
+        await message.answer("💞 Взаимных симпатий пока нет. 🌹")
+        return
+    await message.answer(f"💞 **Взаимные симпатии:** {len(rows)}\n")
+    for r in rows:
+        u1_id, u2_id, n1, a1, c1, n2, a2, c2 = r
+        n1 = n1 or str(u1_id); n2 = n2 or str(u2_id)
+        text = (
+            f"💕 **{n1}** ({a1 or '?'}, {c1 or '?'}) ↔ **{n2}** ({a2 or '?'}, {c2 or '?'})\n"
+            f"ID: {u1_id} ↔ {u2_id}"
+        )
+        builder = InlineKeyboardBuilder()
+        builder.button(text=f"❤️ Написать {n1}", url=f"tg://user?id={u1_id}")
+        builder.button(text=f"❤️ Написать {n2}", url=f"tg://user?id={u2_id}")
+        builder.adjust(2)
+        await message.answer(text, parse_mode="Markdown", reply_markup=builder.as_markup())
+
 @dp.callback_query(F.data.startswith("admin_page_"))
 async def admin_page(callback: types.CallbackQuery):
     if callback.from_user.id != ADMIN_ID:
@@ -586,22 +623,21 @@ async def admin_page(callback: types.CallbackQuery):
     await send_users_list(callback.message, page=page)
     await callback.answer()
 
-@dp.callback_query(F.data.startswith("admin_user_"))
-async def admin_open_user(callback: types.CallbackQuery):
-    if callback.from_user.id != ADMIN_ID:
-        await callback.answer("Нет прав.", show_alert=True)
-        return
-    uid = int(callback.data.replace("admin_user_", ""))
+async def send_admin_user_card(target_message: types.Message, uid: int):
     conn = None
     try:
         conn = get_conn()
         with conn.cursor() as cur:
             cur.execute("SELECT user_id, name, age, city, photo_id FROM users WHERE user_id = %s", (uid,))
             user = cur.fetchone()
+            cur.execute("SELECT user_id FROM users WHERE user_id < %s ORDER BY user_id DESC LIMIT 1", (uid,))
+            prev_row = cur.fetchone()
+            cur.execute("SELECT user_id FROM users WHERE user_id > %s ORDER BY user_id ASC LIMIT 1", (uid,))
+            next_row = cur.fetchone()
     finally:
         release_conn(conn)
     if not user:
-        await callback.answer("Анкета не найдена.", show_alert=True)
+        await target_message.answer("Анкета не найдена.")
         return
     tests_passed = is_all_tests_passed(uid) and get_passed_blocks_count(uid) == 6
     passed_count = get_passed_blocks_count(uid)
@@ -615,12 +651,25 @@ async def admin_open_user(callback: types.CallbackQuery):
         builder.button(text="📢 Напомнить", callback_data=f"admin_remind_{uid}")
     builder.button(text="❤️ Написать", url=f"tg://user?id={uid}")
     builder.button(text="🗑 Удалить", callback_data=f"admin_del_{uid}")
+    nav = []
+    if prev_row: nav.append(("⬅️ Назад", f"admin_user_{prev_row[0]}"))
+    if next_row: nav.append(("➡️ Вперёд", f"admin_user_{next_row[0]}"))
+    for text_btn, cb in nav:
+        builder.button(text=text_btn, callback_data=cb)
     builder.button(text="⬅️ К списку", callback_data="admin_page_1")
-    builder.adjust(1, 1, 1, 1, 1, 1, 1)
+    builder.adjust(1)
     if user[4]:
-        await callback.message.answer_photo(photo=user[4], caption=text, reply_markup=builder.as_markup())
+        await target_message.answer_photo(photo=user[4], caption=text, reply_markup=builder.as_markup())
     else:
-        await callback.message.answer(text, reply_markup=builder.as_markup())
+        await target_message.answer(text, reply_markup=builder.as_markup())
+
+@dp.callback_query(F.data.startswith("admin_user_"))
+async def admin_open_user(callback: types.CallbackQuery):
+    if callback.from_user.id != ADMIN_ID:
+        await callback.answer("Нет прав.", show_alert=True)
+        return
+    uid = int(callback.data.replace("admin_user_", ""))
+    await send_admin_user_card(callback.message, uid)
     await callback.answer()
 
 @dp.callback_query(F.data.startswith("admin_remind_"))
