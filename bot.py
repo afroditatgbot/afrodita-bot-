@@ -755,6 +755,7 @@ async def cmd_info(message: types.Message):
         release_conn(conn)
     text = f"📊 **Статистика Афродиты:**\n\n👥 Всего анкет: {total_users}\n✅ Прошли все тесты: {tested_users}\n💞 Взаимных симпатий: {total_matches}"
     await message.answer(text, parse_mode="Markdown")
+    
     @dp.callback_query(F.data == "menu_anketa")
 async def menu_anketa(callback: types.CallbackQuery, state: FSMContext):
     await callback.message.answer("Как тебя зовут?")
