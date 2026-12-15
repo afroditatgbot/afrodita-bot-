@@ -144,129 +144,11 @@ def init_db():
                     PRIMARY KEY (user_id, skipped_user_id)
                 )
             """)
-            normalize_match_rows(cur)
         conn.commit()
     except Exception as e:
         if conn: conn.rollback()
         logging.error(f"Ошибка инициализации таблиц: {e}")
         raise
-    finally:
-        release_conn(conn)
-
-def canonical_pair(a, b):
-    return (a, b) if a < b else (b, a)
-
-def agreed_users(rows):
-    agreed = set()
-    for u1, u2, status in rows:
-        if status == "both_yes":
-            agreed.update((u1, u2))
-        elif status == "user1_yes":
-            agreed.add(u1)
-        elif status == "user2_yes":
-            agreed.add(u2)
-    return agreed
-
-def status_from_agreed(lo, hi, agreed):
-    if lo in agreed and hi in agreed:
-        return "both_yes"
-    if lo in agreed:
-        return "user1_yes"
-    if hi in agreed:
-        return "user2_yes"
-    return "pending"
-
-def normalize_match_rows(cur):
-    cur.execute("SELECT user1_id, user2_id, status FROM matches")
-    grouped = {}
-    for u1, u2, status in cur.fetchall():
-        lo, hi = canonical_pair(u1, u2)
-        grouped.setdefault((lo, hi), []).append((u1, u2, status))
-    cur.execute("DELETE FROM matches")
-    for (lo, hi), rows in grouped.items():
-        status = status_from_agreed(lo, hi, agreed_users(rows))
-        cur.execute(
-            "INSERT INTO matches (user1_id, user2_id, status) VALUES (%s, %s, %s)",
-            (lo, hi, status),
-        )
-
-def lock_match(cur, a, b):
-    lo, hi = canonical_pair(a, b)
-    cur.execute(
-        "SELECT user1_id, user2_id, status FROM matches WHERE user1_id = %s AND user2_id = %s FOR UPDATE",
-        (hi, lo),
-    )
-    reverse = cur.fetchone()
-    cur.execute(
-        "SELECT user1_id, user2_id, status FROM matches WHERE user1_id = %s AND user2_id = %s FOR UPDATE",
-        (lo, hi),
-    )
-    direct = cur.fetchone()
-    rows = [row for row in (reverse, direct) if row]
-    agreed = agreed_users(rows)
-    if reverse:
-        cur.execute("DELETE FROM matches WHERE user1_id = %s AND user2_id = %s", (hi, lo))
-    status = status_from_agreed(lo, hi, agreed)
-    if not direct:
-        cur.execute(
-            "INSERT INTO matches (user1_id, user2_id, status) VALUES (%s, %s, %s) ON CONFLICT (user1_id, user2_id) DO NOTHING",
-            (lo, hi, status),
-        )
-        cur.execute(
-            "SELECT user1_id, user2_id, status FROM matches WHERE user1_id = %s AND user2_id = %s FOR UPDATE",
-            (lo, hi),
-        )
-        direct = cur.fetchone()
-        if direct:
-            agreed = agreed_users([row for row in (reverse, direct) if row])
-            status = status_from_agreed(lo, hi, agreed)
-    if direct:
-        cur.execute(
-            "UPDATE matches SET status = %s WHERE user1_id = %s AND user2_id = %s",
-            (status, lo, hi),
-        )
-    return lo, hi, agreed
-
-def question_columns():
-    cols = []
-    for b in range(1, 7):
-        for q in range(1, len(QUESTIONS[f"block{b}"]) + 1):
-            cols.append(f"b{b}q{q}")
-    return cols
-
-def split_blocks(answers):
-    blocks = {}
-    idx = 0
-    for b in range(1, 7):
-        size = len(QUESTIONS[f"block{b}"])
-        blocks[b] = answers[idx:idx + size]
-        idx += size
-    return blocks
-
-def load_person(user_id):
-    conn = None
-    try:
-        conn = get_conn()
-        with conn.cursor() as cur:
-            cols = ", ".join(question_columns())
-            cur.execute(
-                f"SELECT name, age, city, photo_id, {cols} FROM users WHERE user_id = %s",
-                (user_id,),
-            )
-            row = cur.fetchone()
-        if not row:
-            return None
-        answers = row[4:]
-        if not is_row_all_tests_passed(answers):
-            return None
-        return {
-            "user_id": user_id,
-            "name": row[0],
-            "age": row[1],
-            "city": row[2],
-            "photo_id": row[3],
-            "blocks": split_blocks(answers),
-        }
     finally:
         release_conn(conn)
 
@@ -618,48 +500,6 @@ async def check_and_notify_match(user_id):
     finally:
         release_conn(conn)
 
-async def send_person_card(chat_id, person, text, buttons):
-    builder = InlineKeyboardBuilder()
-    for title, data in buttons:
-        if data.startswith("url:"):
-            builder.button(text=title, url=data[4:])
-        else:
-            builder.button(text=title, callback_data=data)
-    builder.adjust(1)
-    if person.get("photo_id"):
-        await bot.send_photo(chat_id, photo=person["photo_id"], caption=text, parse_mode="Markdown", reply_markup=builder.as_markup())
-    else:
-        await bot.send_message(chat_id, text, parse_mode="Markdown", reply_markup=builder.as_markup())
-
-async def notify_others_about(new_user_id):
-    person = load_person(new_user_id)
-    if not person:
-        return
-    try:
-        matches = find_all_matches(new_user_id)
-    except Exception as e:
-        logging.error(f"Не смогла собрать пары для уведомления: {e}")
-        return
-    for match in matches:
-        text = (
-            f"Появился новый человек, который тебе подходит. 🌹\n\n"
-            f"Имя: {person['name']}\n"
-            f"Возраст: {person['age']}\n"
-            f"Город: {person['city']}\n\n"
-            f"Совместимость: **{match['score']:.0f}%**\n"
-            f"{format_block_lines(match['blocks'])}\n\n"
-            f"Хочешь отправить запрос на общение?"
-        )
-        buttons = [
-            ("❤️ Хочу пообщаться", f"accept_match_{new_user_id}"),
-            ("⏭ Не сейчас", f"skip_match_{new_user_id}"),
-            ("⬅️ В меню", "back_to_menu"),
-        ]
-        try:
-            await send_person_card(match["user_id"], person, text, buttons)
-        except Exception as e:
-            logging.error(f"Не отправилось уведомление {match['user_id']}: {e}")
-
 class Form(StatesGroup):
     name = State(); age = State(); city = State()
     gender = State(); orientation = State(); photo = State()
@@ -713,7 +553,9 @@ async def send_users_list(target_message: types.Message, page: int = 1):
     builder = InlineKeyboardBuilder()
     for u in page_users:
         uid, name, age, city, _ = u
-        builder.button(text=f"{name} ({age}, {city})", callback_data=f"admin_user_{uid}")
+        tests_passed = is_all_tests_passed(uid) and get_passed_blocks_count(uid) == 6
+        mark = "" if tests_passed else "⚠️ "
+        builder.button(text=f"{mark}{name} ({age}, {city})", callback_data=f"admin_user_{uid}")
     builder.adjust(1)
     nav = []
     if page > 1: nav.append(("⬅️ Назад", f"admin_page_{page-1}"))
@@ -913,51 +755,7 @@ async def cmd_info(message: types.Message):
         release_conn(conn)
     text = f"📊 **Статистика Афродиты:**\n\n👥 Всего анкет: {total_users}\n✅ Прошли все тесты: {tested_users}\n💞 Взаимных симпатий: {total_matches}"
     await message.answer(text, parse_mode="Markdown")
-
-@dp.message(Command("match"))
-async def cmd_match(message: types.Message):
-    if message.from_user.id != ADMIN_ID:
-        return
-    conn = None
-    try:
-        conn = get_conn()
-        with conn.cursor() as cur:
-            cur.execute("""
-                SELECT m.status,
-                       u1.name, u1.age, u1.city, m.user1_id,
-                       u2.name, u2.age, u2.city, m.user2_id
-                FROM matches m
-                LEFT JOIN users u1 ON u1.user_id = m.user1_id
-                LEFT JOIN users u2 ON u2.user_id = m.user2_id
-                ORDER BY CASE m.status WHEN 'both_yes' THEN 0 ELSE 1 END, m.id DESC
-            """)
-            rows = cur.fetchall()
-    finally:
-        release_conn(conn)
-    if not rows:
-        await message.answer("Матчей пока нет.")
-        return
-    labels = {
-        "both_yes": "взаимно",
-        "pending": "запрос ещё никто не подтвердил",
-        "user1_yes": "ждёт ответ второго",
-        "user2_yes": "ждёт ответ первого",
-    }
-    lines = []
-    for status, n1, a1, c1, id1, n2, a2, c2, id2 in rows:
-        left = f"{n1 or id1}, {a1 or '—'}, {c1 or '—'}"
-        right = f"{n2 or id2}, {a2 or '—'}, {c2 or '—'}"
-        who = labels.get(status, status)
-        if status == "user1_yes":
-            who = f"согласился {n1 or id1}, ждёт {n2 or id2}"
-        elif status == "user2_yes":
-            who = f"согласился {n2 or id2}, ждёт {n1 or id1}"
-        lines.append(f"{left}\n↔ {right}\n{who}\n")
-    text = "Матчи:\n\n" + "\n".join(lines)
-    for i in range(0, len(text), 4000):
-        await message.answer(text[i:i + 4000])
-
-@dp.callback_query(F.data == "menu_anketa")
+    @dp.callback_query(F.data == "menu_anketa")
 async def menu_anketa(callback: types.CallbackQuery, state: FSMContext):
     await callback.message.answer("Как тебя зовут?")
     await state.set_state(Form.name)
@@ -1137,7 +935,6 @@ async def process_answer(callback: types.CallbackQuery, state: FSMContext):
             msg = "Блок пройден! 🎉 Это был последний блок. Теперь я знаю о тебе всё! Ищу пару..."
             await callback.message.answer(msg)
             found = await check_and_notify_match(callback.from_user.id)
-            await notify_others_about(callback.from_user.id)
             if not found:
                 await callback.message.answer(
                     f"Я просмотрела смертных, но пока не вижу достойного тебя. 🏛️\n"
@@ -1214,151 +1011,65 @@ async def skip_match(callback: types.CallbackQuery, state: FSMContext):
 async def accept_match(callback: types.CallbackQuery, state: FSMContext):
     target_id = int(callback.data.replace("accept_match_", ""))
     user_id = callback.from_user.id
-    if target_id == user_id:
-        await callback.answer("Так нельзя.", show_alert=True)
-        return
     conn = None
     try:
         conn = get_conn()
         with conn.cursor() as cur:
-            lo, hi, agreed = lock_match(cur, user_id, target_id)
-            if user_id in agreed and target_id in agreed:
-                conn.commit()
+            cur.execute("INSERT INTO matches (user1_id, user2_id, status) VALUES (%s, %s, 'pending') ON CONFLICT DO NOTHING", (user_id, target_id))
+            cur.execute("SELECT user1_id, user2_id, status FROM matches WHERE (user1_id = %s AND user2_id = %s) OR (user1_id = %s AND user2_id = %s)", (user_id, target_id, target_id, user_id))
+            match_row = cur.fetchone()
+            if not match_row:
+                await callback.answer("Ошибка: запрос не найден.", show_alert=True)
+                return
+            u1, u2, status = match_row
+            if status == 'both_yes':
                 await callback.message.answer("Вы уже нашли друг друга! Проверьте чат.")
-                await callback.answer()
                 return
-            if user_id in agreed:
+            if (u1 == user_id and status == 'pending') or (u2 == user_id and status == 'pending'):
+                new_status = 'user1_yes' if u1 == user_id else 'user2_yes'
+                cur.execute("UPDATE matches SET status = %s WHERE (user1_id = %s AND user2_id = %s) OR (user1_id = %s AND user2_id = %s)", (new_status, user_id, target_id, target_id, user_id))
                 conn.commit()
-                await callback.message.answer("Ты уже согласился. Ждём ответ.", reply_markup=get_main_menu(user_id))
-                await callback.answer()
-                return
-            agreed.add(user_id)
-            new_status = status_from_agreed(lo, hi, agreed)
-            cur.execute(
-                "UPDATE matches SET status = %s WHERE user1_id = %s AND user2_id = %s",
-                (new_status, lo, hi),
-            )
-            if new_status == "both_yes":
+                builder = InlineKeyboardBuilder()
+                builder.button(text="❤️ Да, интересно", callback_data=f"accept_match_{user_id}")
+                builder.button(text="❌ Нет, в меню", callback_data="back_to_menu")
+                await bot.send_message(target_id, "У меня для тебя новость! 🌹 Я нашла человека, который очень подходит тебе. Хочешь посмотреть?", reply_markup=builder.as_markup())
+                await callback.message.answer("Отлично! Я отправила запрос. Ждем ответа.", reply_markup=get_main_menu(user_id))
+            elif (u1 == user_id and status == 'user2_yes') or (u2 == user_id and status == 'user1_yes'):
+                cur.execute("UPDATE matches SET status = 'both_yes' WHERE (user1_id = %s AND user2_id = %s) OR (user1_id = %s AND user2_id = %s)", (user_id, target_id, target_id, user_id))
                 cur.execute("SELECT name, age, city, photo_id FROM users WHERE user_id = %s", (target_id,))
                 target_user = cur.fetchone()
                 cur.execute("SELECT name, age, city, photo_id FROM users WHERE user_id = %s", (user_id,))
                 current_user = cur.fetchone()
-            conn.commit()
-
-        if new_status != "both_yes":
-            try:
-                asker = load_person(user_id)
-                other = load_person(target_id)
-                if asker and other:
-                    detail = compute_match(other["blocks"], asker["blocks"])
-                    text = (
-                        f"Тебе написали. 🌹 Этот человек хочет познакомиться.\n\n"
-                        f"Имя: {asker['name']}\n"
-                        f"Возраст: {asker['age']}\n"
-                        f"Город: {asker['city']}\n\n"
-                        f"Совместимость: **{detail['score']:.0f}%**\n"
-                        f"{format_block_lines(detail['blocks'])}"
-                    )
-                    buttons = [
-                        ("❤️ Да, интересно", f"accept_match_{user_id}"),
-                        ("❌ Нет", f"decline_match_{user_id}"),
-                    ]
-                    await send_person_card(target_id, asker, text, buttons)
-                else:
+                conn.commit()
+                if target_user:
+                    text = f"УРА! Вы оба согласились! 🎉\n\nЗнакомься:\nИмя: {target_user[0]}\nВозраст: {target_user[1]}\nГород: {target_user[2]}\n\nЧтобы связаться, нажми на кнопку ниже."
                     builder = InlineKeyboardBuilder()
-                    builder.button(text="❤️ Да, интересно", callback_data=f"accept_match_{user_id}")
-                    builder.button(text="❌ Нет", callback_data=f"decline_match_{user_id}")
+                    builder.button(text="❤️ Написать", url=f"tg://user?id={target_id}")
                     builder.adjust(1)
-                    await bot.send_message(
-                        target_id,
-                        "У меня для тебя новость! 🌹 Я нашла человека, который очень подходит тебе. Хочешь посмотреть?",
-                        reply_markup=builder.as_markup(),
-                    )
-                await callback.message.answer("Отлично! Я отправила запрос. Ждем ответа.", reply_markup=get_main_menu(user_id))
-            except Exception as e:
-                logging.error(f"Запрос сохранён, но сообщение не ушло: {e}")
-                await callback.message.answer("Запрос сохранён, но сообщение человеку сейчас не дошло.", reply_markup=get_main_menu(user_id))
-            await callback.answer()
-            return
-
-        if target_user:
-            text = (
-                f"УРА! Вы оба согласились! 🎉\n\n"
-                f"Знакомься:\n"
-                f"Имя: {target_user[0]}\n"
-                f"Возраст: {target_user[1]}\n"
-                f"Город: {target_user[2]}\n\n"
-                f"Чтобы связаться, нажми на кнопку ниже."
-            )
-            builder = InlineKeyboardBuilder()
-            builder.button(text="❤️ Написать", url=f"tg://user?id={target_id}")
-            builder.adjust(1)
-            if target_user[3]:
-                await callback.message.answer_photo(photo=target_user[3], caption=text, reply_markup=builder.as_markup())
+                    if target_user[3]:
+                        await callback.message.answer_photo(photo=target_user[3], caption=text, reply_markup=builder.as_markup())
+                    else:
+                        await callback.message.answer(text, reply_markup=builder.as_markup())
+                if current_user:
+                    text1 = f"УРА! Вы оба согласились! 🎉\n\nЗнакомься:\nИмя: {current_user[0]}\nВозраст: {current_user[1]}\nГород: {current_user[2]}\n\nЧтобы связаться, нажми на кнопку ниже."
+                    builder1 = InlineKeyboardBuilder()
+                    builder1.button(text="❤️ Написать", url=f"tg://user?id={user_id}")
+                    builder1.adjust(1)
+                    if current_user[3]:
+                        await bot.send_photo(chat_id=target_id, photo=current_user[3], caption=text1, reply_markup=builder1.as_markup())
+                    else:
+                        await bot.send_message(chat_id=target_id, text=text1, reply_markup=builder1.as_markup())
+                name_target = target_user[0] if target_user else str(target_id)
+                name_current = current_user[0] if current_user else str(user_id)
+                await bot.send_message(ADMIN_ID, f"💞 **Взаимная симпатия!**\n{name_target} и {name_current} сошлись!")
             else:
-                await callback.message.answer(text, reply_markup=builder.as_markup())
-        if current_user:
-            text1 = (
-                f"УРА! Вы оба согласились! 🎉\n\n"
-                f"Знакомься:\n"
-                f"Имя: {current_user[0]}\n"
-                f"Возраст: {current_user[1]}\n"
-                f"Город: {current_user[2]}\n\n"
-                f"Чтобы связаться, нажми на кнопку ниже."
-            )
-            builder1 = InlineKeyboardBuilder()
-            builder1.button(text="❤️ Написать", url=f"tg://user?id={user_id}")
-            builder1.adjust(1)
-            if current_user[3]:
-                await bot.send_photo(chat_id=target_id, photo=current_user[3], caption=text1, reply_markup=builder1.as_markup())
-            else:
-                await bot.send_message(chat_id=target_id, text=text1, reply_markup=builder1.as_markup())
-        name_target = target_user[0] if target_user else str(target_id)
-        name_current = current_user[0] if current_user else str(user_id)
-        await bot.send_message(ADMIN_ID, f"💞 **Взаимная симпатия!**\n{name_target} и {name_current} сошлись!")
+                await callback.message.answer("Вы уже согласились! Проверьте чат.")
     except Exception as e:
-        if conn:
-            conn.rollback()
+        if conn: conn.rollback()
         logging.error(f"Ошибка при обработке согласия: {e}")
         await callback.answer("Произошла ошибка, попробуйте позже.", show_alert=True)
-        return
     finally:
         release_conn(conn)
-    await callback.answer()
-
-@dp.callback_query(F.data.startswith("decline_match_"))
-async def decline_match(callback: types.CallbackQuery, state: FSMContext):
-    other_id = int(callback.data.replace("decline_match_", ""))
-    user_id = callback.from_user.id
-    conn = None
-    try:
-        conn = get_conn()
-        with conn.cursor() as cur:
-            lo, hi = canonical_pair(user_id, other_id)
-            cur.execute("DELETE FROM matches WHERE user1_id = %s AND user2_id = %s", (lo, hi))
-            cur.execute("DELETE FROM matches WHERE user1_id = %s AND user2_id = %s", (hi, lo))
-            cur.execute(
-                "INSERT INTO skipped_pairs (user_id, skipped_user_id) VALUES (%s, %s) ON CONFLICT DO NOTHING",
-                (user_id, other_id),
-            )
-            cur.execute(
-                "INSERT INTO skipped_pairs (user_id, skipped_user_id) VALUES (%s, %s) ON CONFLICT DO NOTHING",
-                (other_id, user_id),
-            )
-        conn.commit()
-    except Exception as e:
-        if conn:
-            conn.rollback()
-        logging.error(f"Ошибка отказа: {e}")
-        await callback.answer("Не удалось сохранить отказ.", show_alert=True)
-        return
-    finally:
-        release_conn(conn)
-    try:
-        await bot.send_message(other_id, "Этот человек пока не готов знакомиться. 🌹")
-    except Exception as e:
-        logging.error(f"Не смогла сообщить об отказе {other_id}: {e}")
-    await callback.message.answer("Хорошо. Этот человек больше не будет тебе предлагаться.", reply_markup=get_main_menu(user_id))
     await callback.answer()
 
 @dp.callback_query(F.data == "menu_profile")
